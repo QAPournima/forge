@@ -8,7 +8,7 @@
   <link rel="canonical" href="https://qapournima.github.io/qualityhub/" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=cdo2" />
+  <link rel="stylesheet" href="./styles.css?v=cdo4" />
 </head>
 <body id="top">
   <header class="nav">
@@ -30,6 +30,8 @@
         <a href="#cdo">CDO</a>
         <a href="#ai">AI</a>
         <a href="#status">Status</a>
+        <a href="#next">Next</a>
+        <a href="#blockers">Blockers</a>
       </nav>
     </div>
   </header>
@@ -39,7 +41,7 @@
       <div class="hero-copy">
         <p class="kicker">First FDE project</p>
         <h1>AI-Powered Quality Engineering &amp; Agentic QA Validation Platform</h1>
-        <p class="lede">QualityHub and CDO are one agentic platform. A Slack message starts a QualityHub run and ends in a report. CDO stays on the ticket, saves the scenario under that application, and keeps what the run taught it.</p>
+        <p class="lede">Test a ticket, a merge request or the whole app from Slack, and hand a real bug to CDO for a fix. QualityHub and CDO are one agentic platform. A Slack message starts a QualityHub run and ends in a report. CDO stays on the ticket as the QA assistant. Form runs are stable. AI validate, saved AI tests and the bug-to-fix hand-off are live and still being tuned.</p>
         <div class="states">
           <span class="pill live">Live</span>
         </div>
@@ -50,10 +52,10 @@
       </div>
       <aside class="report-preview" aria-label="Sample of the QualityHub report">
         <div class="rp-top">
-          <span class="rp-brand">QualityHub test report · QH-1006</span>
+          <span class="rp-brand">QualityHub test report · QH-1000</span>
           <span class="rp-fail">Failed</span>
         </div>
-        <h2>Storefront</h2>
+        <h2>QH-000 validation</h2>
         <p class="rp-meta">Web · Staging · 0m 31s</p>
         <div class="rp-bar" aria-hidden="true"><span></span><span></span><span></span></div>
         <div class="rp-tiles">
@@ -67,29 +69,36 @@
 
     <section id="built">
       <h2>Flagship engineering project</h2>
-      <p class="sub">QualityHub and CDO are one agentic platform: two workflows, one Slack channel, one bot. Connecting the systems, designing the workflow, and shipping something engineers can run from Slack. All of this is live. Company links and tokens are left off this page.</p>
+      <p class="sub">QualityHub and CDO are one agentic platform: two workflows, one Slack channel, one bot. Connecting the systems, designing the workflow, and shipping something engineers can run from Slack. Every item below is live. Items marked In training work end to end and are still being tuned. Company links and tokens are left off this page.</p>
       <ul class="built">
         <li><span class="tag live">Live</span><strong>Slack</strong> to start a run and to receive queue, live progress and result updates in the same thread.</li>
-        <li><span class="tag live">Live</span><strong>Jira</strong> integration for understanding requirements.</li>
-        <li><span class="tag live">Live</span><strong>GitHub</strong> for source, pull requests and CI pipelines.</li>
-        <li><span class="tag live">Live</span><strong>LLM</strong> integration for reasoning and test planning.</li>
-        <li><span class="tag live">Live</span><strong>Playwright</strong> for deterministic web execution.</li>
-        <li><span class="tag live">Live</span><strong>Native mobile</strong> tests on a device connected to a laptop (USB or Wi-Fi).</li>
+        <li><span class="tag live">Live</span><strong>Jira</strong>, to read the ticket, post the validation result with screenshots and videos, and file bugs on request.</li>
+        <li><span class="tag live">Live</span><strong>GitHub</strong> merge requests and CI pipelines, to plan and run.</li>
+        <li><span class="tag live">Live</span><strong>AI-found tests to the test catalog.</strong> An AI test that passes and covers something new is proposed as a merge request to the canary test catalog, and its owner is tagged in Slack to review it.</li>
+        <li><span class="tag live">Live</span><strong>Ask CDO on a product bug.</strong> When a validation run finds a likely product bug, the requester gets a private Fix it link in the thread. Fix it hands the bug, its evidence and the report to CDO, which starts the fix flow and posts back in the same thread.</li>
+        <li><span class="tag live">Live</span><strong>Bug ticket first, fix on request.</strong> On a likely product bug the requester can create a Jira bug. It is filed in the selected team's Jira project (for example QH-000) with steps, expected and actual result, evidence and the report link, linked to the ticket that was validated, and the key is posted in the thread. QualityHub then asks whether to start the fix. Yes starts the CDO fix flow on that bug. No leaves the Jira key in the thread.</li>
+        <li><span class="tag live">Live</span><strong>Validate the fix.</strong> After CDO opens the fix merge request, the thread asks whether to run QualityHub validate against it. Yes starts the QA validation flow again on that MR. No leaves the draft for review.</li>
+        <li><span class="tag live">Live</span><strong>LLM gateway</strong> with a model per step for planning, generating, investigating and summarising.</li>
+        <li><span class="tag live">Live</span><strong>Playwright</strong> for web: the canary suite and AI-written tests.</li>
         <li><span class="tag live">Live</span><strong>Browser agent</strong> for investigating failures.</li>
-        <li><span class="tag live">Live</span><strong>Budget, safety and evidence</strong> — cost caps, Failed vs Skipped rules, traces and a shareable report.</li>
+        <li><span class="tag live">Live</span><strong>Budget, safety and evidence</strong> — cost caps, Failed vs Skipped rules, traces and a report.</li>
+        <li><span class="tag live">Live</span><strong>Native mobile.</strong> Android is live on a phone connected to the laptop (USB or Wi-Fi). iOS is next. It runs the existing Behave mobile suite and AI scenarios that call its page objects, in the same Slack thread and live page, with a device screenshot and screen recording. CI cannot see a USB phone, so mobile runs on the laptop.</li>
+        <li><span class="tag train">In training</span><strong>AI tests saved per application, with auto-healing.</strong> When QualityHub validates a merge request or ticket, AI-generated tests that pass are saved in a folder named for the application, for example <code>dashboard/</code> or <code>workspace/</code>. The next run on that application reads that folder first. A saved test that fails or no longer matches the product is updated or replaced. Passing AI tests can also be proposed to the canary repo as a merge request.</li>
       </ul>
     </section>
 
     <section id="problem">
       <h2>The problem</h2>
-      <p class="sub">Teams now build with AI, and on many of those teams the QA role is gone. The live safety net is an automation suite that covers only part of the app. Fast changes still need a check, and another team still needs a way to run that suite on a build.</p>
+      <p class="sub">Teams now develop features using AI, and many teams don't have QA. The live safety net is an automation suite that covers only part of the app: BAU functionality or P0 tests. Fast changes still need a check, and another team still needs a way to run that suite on a build.</p>
+      <p class="sub">Quality is owned at company level. Every engineer is responsible for the quality of the feature they build: it works as intended, nothing existing breaks, and the change has no side effects. As development moved to AI, that part of the work slipped. QualityHub puts the QA step back into AI-driven development. Validation adds a few minutes, enough time to grab a coffee while QualityHub handles the testing.</p>
       <div class="grid-2">
         <article class="card">
           <h3>Before</h3>
           <ul>
             <li>Development moved to AI, and the people who used to own validation left with it.</li>
             <li>What stayed live was the existing automation suite, and it covered only part of the app.</li>
-            <li>A non-regression run meant asking the owning team to trigger it on their build, then waiting.</li>
+            <li>With no QA, failing old tests stayed broken and new features got no tests, because no one on the team owned that work. Priority checks on new or changed features went unrun.</li>
+            <li>Checking for regressions on staging or production meant the team running manual tests, which was time-consuming.</li>
             <li>A team with no QA had no one to check a ticket, and no place the new check was kept for the next change.</li>
           </ul>
         </article>
@@ -98,7 +107,7 @@
           <ul>
             <li>An engineer asks QualityHub to test a merge request or a ticket, or uses the Slack form to run non-regression and see that fast development left the app intact.</li>
             <li>The same Slack form drives an automation framework the team already built. That run uses the existing suite. Any team starts it on the build, with no wait for the owners to trigger it.</li>
-            <li>CDO covers validation for a team that has no QA. The AI-driven workflow runs the check, saves the scenario it created, and QualityHub can run that saved scenario later.</li>
+            <li>CDO covers validation for a team that has no QA. The AI-driven workflow runs the check. The scenario it created is saved, so QualityHub can run it later.</li>
           </ul>
         </article>
       </div>
@@ -106,21 +115,21 @@
 
     <section id="platform">
       <h2>Not a test runner. A platform.</h2>
-      <p class="sub">QualityHub sits between how people work (Slack, Jira, pull requests) and how software is proven (Playwright for web, Appium for the mobile app on a laptop-connected device, GitHub CI, traces, reports). Humans stay in control: who can cancel, what data is missing, what is Failed versus Skipped, and when AI is allowed to spend.</p>
+      <p class="sub">QualityHub sits between how people work (Slack, Jira, merge requests) and how software is proven (Playwright for web, Appium and the mobile suite on a laptop-connected phone, GitHub CI, traces, reports). Humans stay in control: who can cancel, what data is missing, what is Failed versus Skipped, and when AI is allowed to spend.</p>
       <div class="grid-3">
         <article class="card"><h3>Accessible</h3><p>Slack form or <code>qualityhub validate</code>. No terminal. Queue, duplicates and cancel are first-class.</p></article>
-        <article class="card"><h3>Intelligent</h3><p>Planner reads the ticket and pull request, writes coverage, data limits and priorities. Models are routed per step.</p></article>
-        <article class="card"><h3>Evidence-driven</h3><p>Live progress, pass/fail/skip with reasons, videos and Playwright traces on failures. Failed means failed twice with evidence.</p></article>
+        <article class="card"><h3>Intelligent</h3><p>The planner reads the ticket and merge request, writes coverage, data limits and priorities. Models are routed per step.</p></article>
+        <article class="card"><h3>Evidence-driven</h3><p>Live progress, pass/fail/skip with reasons, videos and Playwright traces on failures. A failure is classified as a product bug or a test bug, with evidence.</p></article>
       </div>
     </section>
 
     <section id="architecture">
       <h2>Architecture and stack — QualityHub</h2>
-      <p class="sub">A live request moves through Slack and Jira, into QualityHub, then GitHub CI. From there it splits: Playwright for web, Appium for the mobile app on a laptop-connected device, and the LLM gateway for planning and investigation. Everything lands in one report, and the same Slack thread gets the queue, live progress and the final counts. Company hosts are not shown here.</p>
-      <div class="arch" aria-label="Live architecture flow from Slack and Jira through QualityHub, GitHub CI, Playwright, native mobile and LLMs to a report">
+      <p class="sub">A live request moves through Slack and Jira, into QualityHub, then GitHub CI. From there it splits: Playwright for web, native mobile on a laptop-connected phone, and the LLM gateway for planning and investigation. Everything lands in one report, and the same Slack thread gets the queue, live progress and the final counts. AI tests that pass go to the test catalog, saved per application with self-healing and proposed as a merge request. A likely product bug can be filed in Jira and handed to the CDO agent. CDO and GitHub then open a fix merge request. If you say yes, that MR comes back into QualityHub and the validation flow starts again.</p>
+      <div class="arch" aria-label="Live architecture flow from Slack and Jira through QualityHub, GitHub CI, Playwright, native mobile and LLMs to a report, then from the CDO fix merge request back into validation">
         <p class="arch-live"><span class="arch-dot"></span> Live data flow</p>
         <div class="arch-board">
-          <svg class="arch-base" viewBox="0 0 1140 580" role="presentation">
+          <svg class="arch-base" viewBox="0 0 1140 720" role="presentation">
             <g class="node" data-flow="0">
               <rect class="box cyan" x="36" y="48" width="200" height="72" rx="16"/>
               <text class="t1" x="136" y="80">Slack</text>
@@ -156,7 +165,7 @@
             <g class="node" data-flow="6">
               <rect class="box blue" x="530" y="318" width="250" height="88" rx="16"/>
               <text class="t1" x="655" y="356">Native mobile</text>
-              <text class="t2" x="655" y="378">Appium · device ↔ laptop</text>
+              <text class="t2" x="655" y="378">Appium · Android (iOS next)</text>
             </g>
             <g class="node" data-flow="7">
               <rect class="box violet" x="900" y="318" width="200" height="88" rx="16"/>
@@ -168,8 +177,24 @@
               <text class="t1" x="670" y="506">Live page, then report</text>
               <text class="t2" x="670" y="528">/r/QH-id live · then Slack gets the counts</text>
             </g>
+            <g class="node" data-flow="9">
+              <rect class="box cyan" x="240" y="600" width="280" height="88" rx="16"/>
+              <text class="t1" x="380" y="638">Test catalog</text>
+              <text class="t2" x="380" y="660">AI tests · self-healing</text>
+            </g>
+            <g class="node" data-flow="10">
+              <rect class="box gold" x="540" y="600" width="260" height="88" rx="16"/>
+              <text class="t1" x="670" y="638">GitHub</text>
+              <text class="t2" x="670" y="660">catalog MR · fix MR</text>
+            </g>
+            <g class="node" data-flow="11">
+              <rect class="box violet" x="820" y="600" width="280" height="88" rx="16"/>
+              <text class="t1" x="960" y="638">CDO agent</text>
+              <text class="t2" x="960" y="660">creates the fix MR</text>
+            </g>
+            <text class="t2" x="780" y="16">Yes, validate the fix MR</text>
           </svg>
-          <svg class="arch-overlay" viewBox="0 0 1140 580" role="presentation">
+          <svg class="arch-overlay" viewBox="0 0 1140 720" role="presentation">
             <defs>
               <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
                 <feGaussianBlur stdDeviation="3" result="b"/>
@@ -188,6 +213,11 @@
               <path d="M655 406 V458"/>
               <path d="M1000 406 V458"/>
               <path class="return" d="M248 510 H18 V84 H28"/>
+              <path d="M380 550 V600"/>
+              <path d="M670 550 V600"/>
+              <path d="M960 550 V600"/>
+              <path class="return" d="M670 688 V708 H1132 V22 H500 V36"/>
+              <path class="return" d="M960 688 V708"/>
             </g>
             <g class="wire-dash">
               <path id="p-slack" d="M236 84 H268"/>
@@ -201,6 +231,11 @@
               <path id="p-mob-rep" d="M655 406 V458"/>
               <path id="p-llm-rep" d="M1000 406 V458"/>
               <path id="p-rep-slack" class="return" d="M248 510 H18 V84 H28"/>
+              <path id="p-rep-cat" d="M380 550 V600"/>
+              <path id="p-rep-gh" d="M670 550 V600"/>
+              <path id="p-rep-cdo" d="M960 550 V600"/>
+              <path id="p-fix-validate" class="return" d="M670 688 V708 H1132 V22 H500 V36"/>
+              <path id="p-cdo-loop" class="return" d="M960 688 V708"/>
             </g>
             <g class="arrows" fill="#5eead4">
               <polygon points="268,77 280,84 268,91"/>
@@ -214,6 +249,10 @@
               <polygon points="648,458 655,470 662,458"/>
               <polygon points="993,458 1000,470 1007,458"/>
               <polygon class="return" points="28,77 36,84 28,91"/>
+              <polygon points="373,588 380,600 387,588"/>
+              <polygon points="663,588 670,600 677,588"/>
+              <polygon points="953,588 960,600 967,588"/>
+              <polygon class="return" points="493,36 500,48 507,36"/>
             </g>
             <g class="packets">
               <circle class="pkt" r="5" fill="#5eead4" filter="url(#glow)"><animateMotion dur="2.2s" repeatCount="indefinite"><mpath href="#p-slack"/></animateMotion></circle>
@@ -227,20 +266,25 @@
               <circle class="pkt" r="4.5" fill="#7dd3fc" filter="url(#glow)"><animateMotion dur="2.1s" repeatCount="indefinite"><mpath href="#p-mob-rep"/></animateMotion></circle>
               <circle class="pkt" r="4.5" fill="#c4b5fd" filter="url(#glow)"><animateMotion dur="2.2s" repeatCount="indefinite"><mpath href="#p-llm-rep"/></animateMotion></circle>
               <circle class="pkt return" r="5" fill="#fbbf24" filter="url(#glow)"><animateMotion dur="3.6s" repeatCount="indefinite"><mpath href="#p-rep-slack"/></animateMotion></circle>
+              <circle class="pkt" r="4.5" fill="#5eead4" filter="url(#glow)"><animateMotion dur="1.8s" repeatCount="indefinite"><mpath href="#p-rep-cat"/></animateMotion></circle>
+              <circle class="pkt" r="4.5" fill="#fbbf24" filter="url(#glow)"><animateMotion dur="1.9s" repeatCount="indefinite"><mpath href="#p-rep-gh"/></animateMotion></circle>
+              <circle class="pkt" r="4.5" fill="#c4b5fd" filter="url(#glow)"><animateMotion dur="2s" repeatCount="indefinite"><mpath href="#p-rep-cdo"/></animateMotion></circle>
+              <circle class="pkt return" r="5" fill="#fbbf24" filter="url(#glow)"><animateMotion dur="4.8s" repeatCount="indefinite"><mpath href="#p-fix-validate"/></animateMotion></circle>
+              <circle class="pkt return" r="4.5" fill="#fbbf24" filter="url(#glow)"><animateMotion dur="1.2s" repeatCount="indefinite"><mpath href="#p-cdo-loop"/></animateMotion></circle>
             </g>
           </svg>
         </div>
       </div>
       <div class="grid-3" style="margin-top:14px">
-        <article class="card"><h3>Interface</h3><p>Slack to start the run. The same thread gets queued, live progress and the finished counts, plus the live page <code>/r/QH-id</code> and shareable report.</p></article>
-        <article class="card"><h3>Execution</h3><p>Python service, GitHub CI, Playwright for web, Appium on a laptop-connected iOS/Android device, browser agent.</p></article>
+        <article class="card"><h3>Interface</h3><p>Slack to start the run. The same thread gets queued, live progress and the finished counts, plus the live page <code>/r/QH-id</code>, with the final report linked from Slack.</p></article>
+        <article class="card"><h3>Execution</h3><p>Python service, GitHub CI, Playwright for web, browser agent. Native mobile is Android live on a laptop-connected phone, with iOS next. A passing AI test is saved per application with self-healing and proposed to the test catalog as a merge request. A likely product bug can be filed in Jira and, if the requester says yes, handed to the CDO agent. When CDO and GitHub have a fix MR, yes starts QualityHub validate on it again.</p></article>
         <article class="card"><h3>Intelligence</h3><p>LLM Gateway. Plan, generate, agent, classify and summarise each get their own model.</p></article>
       </div>
     </section>
 
     <section id="workflow">
       <h2>Slack to report — and back to Slack</h2>
-      <p class="sub">Two ways in. The form runs existing canary tests. Validate tests one ticket or pull request. Both share the same queue, CI job, live page and report. The Slack thread is updated as the run queues, starts and finishes. Native mobile joins the same run when a device is connected to the laptop.</p>
+      <p class="sub">Two ways in. The form runs existing canary tests. <code>qualityhub validate</code> tests one ticket or merge request. Both share the same queue, CI job, live page and report. The Slack thread is updated as the run queues, starts and finishes. Native mobile runs in the same flow, on a phone connected to the laptop.</p>
       <div class="demo">
         <div class="demo-steps" role="tablist" aria-label="Platform walkthrough">
           <button type="button" data-step="0" aria-current="true">1. Ask in Slack</button>
@@ -251,17 +295,94 @@
         <div class="demo-view" id="demo-view">
           <p class="label">Ad-hoc or validate</p>
           <h3>Start from Slack</h3>
-          <p>Pick tests by keyword or feature, or post <code>qualityhub validate &lt;ticket or PR&gt;</code>. Duplicates become a Following card. Only the requester can cancel.</p>
+          <p>Pick tests by keyword or feature, or post <code>qualityhub validate</code> with a ticket or merge request link. Duplicates become a Following card. Only the requester can cancel.</p>
         </div>
       </div>
+      <div class="grid-2" style="margin-top:18px">
+        <article class="card">
+          <h3>Slack form flow</h3>
+          <p>Runs the existing tests for a team, app and platform.</p>
+          <ol class="flow">
+            <li>
+              <h3><span>1</span>Post <code>qualityhub</code> in the channel</h3>
+              <p>A private form appears, only for you.</p>
+              <ul>
+                <li>Run Tests opens the run page: team, application, platforms (Web, Android), coverage, environment.</li>
+                <li>Close replies “Form closed. No test was run.”</li>
+              </ul>
+            </li>
+            <li>
+              <h3><span>2</span>Run on the run page</h3>
+              <p>QualityHub checks for the same request first.</p>
+              <ul>
+                <li>New request: queued, with a summary card in the thread.</li>
+                <li>Same request running, queued or just finished: Live progress / Results, Notify me when it ends, Run anyway.</li>
+              </ul>
+            </li>
+            <li>
+              <h3><span>3</span>Queued, then running</h3>
+              <p>One run at a time per pool: web on CI, Android on the connected phone. The thread updates as it moves.</p>
+              <ul>
+                <li>Cancel request while queued: “cancelled before it started”, and the queue moves up.</li>
+                <li>Cancel request while running: “stopping after the current test”, and the report still comes.</li>
+                <li>Anyone else clicks Cancel: “Only the requester can cancel”.</li>
+              </ul>
+            </li>
+            <li>
+              <h3><span>4</span>Finished</h3>
+              <p>Pass / fail / skip counts and one combined report: web and Android, videos per test, Expected, Actual and Bug details on failures.</p>
+            </li>
+          </ol>
+        </article>
+        <article class="card">
+          <h3>Validate flow + CDO</h3>
+          <p>Tests one ticket or merge request with AI-written tests, then offers a bug, a fix, and a fresh validation of that fix.</p>
+          <ol class="flow">
+            <li>
+              <h3><span>1</span>Post <code>qualityhub validate &lt;ticket or MR&gt;</code></h3>
+              <p>The same private form, with the test type fixed to AI-driven. Run Tests or Close, as before.</p>
+            </li>
+            <li>
+              <h3><span>2</span>Plan in the thread</h3>
+              <p>AI reads the ticket and the code: existing catalog tests plus new AI-written tests. Queue, live page and Cancel request work as in the form flow.</p>
+            </li>
+            <li>
+              <h3><span>3</span>Run and report</h3>
+              <p>AI tests retry once, then the report. Passing AI tests are saved to the app’s test folder: “Saved N AI-found tests for review”, with a draft merge request.</p>
+            </li>
+            <li>
+              <h3><span>4</span>An AI test fails as a likely product bug</h3>
+              <p>The requester gets a private offer.</p>
+              <ul>
+                <li>Team has a Jira project: Create Jira bug, or No thanks.</li>
+                <li>Bug filed: “Start the fix?” Yes, start fix — or No, and only the bug key is kept.</li>
+                <li>No Jira project: Fix it, or No thanks.</li>
+              </ul>
+            </li>
+            <li>
+              <h3><span>5</span>CDO fixes it</h3>
+              <p>CDO posts findings, then waits in Slack before each step: the verdict, the fix plan, and the draft merge request. Approve, Change, or Skip. Change asks for the details in the thread. <code>Stop AI_CDO</code> stops it at any time. Nothing is merged.</p>
+            </li>
+            <li>
+              <h3><span>6</span>Validate the fix MR</h3>
+              <p>The thread asks whether to run QualityHub validate against the CDO fix.</p>
+              <ul>
+                <li>Yes, run tests — or reply <code>yes</code> — starts the QA validation flow again on that merge request, in the same thread.</li>
+                <li>No thanks — or reply <code>no</code> — leaves the draft for review.</li>
+              </ul>
+            </li>
+          </ol>
+        </article>
+      </div>
+      <p class="sub" style="margin-top:14px">Every button only works for the person who asked. Nothing merges by itself: AI-found tests and fixes both arrive as merge requests for a person to review. A yes on the fix MR sends it back through this validate flow.</p>
     </section>
 
     <section id="cdo">
       <p class="kicker">One agentic platform · separate workflow · live</p>
       <h2>CDO, the QA assistant on the ticket</h2>
-      <p class="sub">This is already how a ticket is handled. One ticket gets one coordinator and two plain test runners. The CDO agent thinks and decides. Frontend QA and Backend QA only run checks and return a result. A pass or fail always comes from a real test. It uses the same bot in <code>#quality_hub</code> and does not open the QualityHub form. Every run is then saved under that application.</p>
+      <p class="sub">This is already how a ticket is handled. One ticket gets one coordinator and two plain test runners. The CDO agent thinks and decides. Frontend QA and Backend QA only run checks and return a result. A pass or fail always comes from a real test. It uses the same bot in <code>#quality_hub</code> and does not open the QualityHub form. Scenarios are saved per application with auto-healing.</p>
       <h2>Architecture and stack — CDO</h2>
-      <p class="sub">Nine steps on every ticket. The same suite runs at three moments — local, the staging web app, and staging after deploy. Only the target and where the evidence lands change. Blue steps wait for your reply. The merge request is a manual step: it is created only when you reply <code>ok</code> in Slack after local validation. Any other reply restarts the fix from that message. Each run is saved under that application's folder.</p>
+      <p class="sub">Nine steps on every ticket. The same suite runs at three moments — local, the staging web app, and staging after deploy. Only the target and where the evidence lands change. Blue steps wait for your reply. Step 7 applies where the app has a per-MR preview; otherwise the flow goes local, then staging. The merge request is a manual step: it is created only when you reply <code>ok</code> in Slack after local validation. Any other reply restarts the fix from that message. Scenarios are saved under that application's folder.</p>
       <div class="arch" aria-label="CDO ticket flow from understand and propose through local, staging web app and staging checks, then saved as a scenario under the application">
         <p class="arch-live"><span class="arch-dot"></span> Live data flow</p>
         <div class="arch-board">
@@ -299,7 +420,7 @@
             <g class="node" data-flow="6">
               <rect class="box" x="28" y="532" width="500" height="62" rx="16"/>
               <text class="t1" x="278" y="556">7 Staging web app</text>
-              <text class="t2" x="278" y="576">Same suite reruns. Fresh evidence to the MR and Jira</text>
+              <text class="t2" x="278" y="576">Where the app has a per-MR preview. Same suite reruns</text>
             </g>
             <g class="node" data-flow="7">
               <rect class="box" x="28" y="618" width="500" height="62" rx="16"/>
@@ -314,21 +435,21 @@
             <g class="node" data-flow="9">
               <rect class="box runner" x="700" y="330" width="410" height="436" rx="18"/>
               <text class="t1" x="905" y="362">QA runners</text>
-              <text class="t2" x="905" y="382">no Claude</text>
+              <text class="t2" x="905" y="382">run checks only</text>
               <rect class="box" x="720" y="400" width="370" height="64" rx="14"/>
               <text class="t1" x="905" y="426">1 Backend QA</text>
-              <text class="t2" x="905" y="446">API, webhook, carrier checks</text>
+              <text class="t2" x="905" y="446">backend API canary: API, webhook, carrier</text>
               <rect class="box" x="720" y="480" width="370" height="64" rx="14"/>
               <text class="t1" x="905" y="506">2 Frontend QA</text>
-              <text class="t2" x="905" y="526">Playwright, video, screenshots</text>
+              <text class="t2" x="905" y="526">frontend messaging canary: Playwright, video</text>
               <text class="t2" x="905" y="578">One JSON result</text>
               <text class="t2" x="905" y="598">passed, failed or error, plus evidence</text>
             </g>
             <g class="node" data-flow="10">
               <rect class="box" x="28" y="820" width="1082" height="82" rx="16"/>
               <text class="t1" x="569" y="850">Application folder</text>
-              <text class="t2" x="569" y="872">New application, new folder. Each run saves a scenario. A failed or outdated scenario is replaced.</text>
-              <text class="t2" x="569" y="890">The learning is kept for the next CDO task on that application.</text>
+              <text class="t2" x="569" y="872">Scenarios saved per application. A failed or outdated scenario is updated or replaced.</text>
+              <text class="t2" x="569" y="890">The next task on that application reads the folder first.</text>
             </g>
             <rect class="box gate" x="760" y="680" width="16" height="16" rx="4"/>
             <text class="t2 start" x="788" y="693">needs your reply</text>
@@ -409,8 +530,8 @@
           </thead>
           <tbody>
             <tr><td>CDO agent</td><td>Finds the ticket, sets the case type, drafts the fix and the merge request, runs the QA runners in order, keeps the status, posts only after approve. Saves the run as a scenario under that application, and replaces a scenario that failed or needs an update.</td><td>Drive the browser or call the product API itself. Merge. Change customer data.</td></tr>
-            <tr><td>Frontend QA</td><td>Runs a Playwright check against local, the staging web app, or staging. Returns pass or fail, with video and screenshots.</td><td>Decide what to test. Post anywhere.</td></tr>
-            <tr><td>Backend QA</td><td>Runs an API, webhook, or carrier check against local, sandbox, or staging. Returns pass or fail, with the request and response.</td><td>Use a browser. Decide what to test. Post anywhere.</td></tr>
+            <tr><td>Frontend QA</td><td>Is the frontend messaging canary. Runs a Playwright check against local, the staging web app, or staging. Returns pass or fail, with video and screenshots.</td><td>Decide what to test. Post anywhere.</td></tr>
+            <tr><td>Backend QA</td><td>Is the backend API canary. Runs an API, webhook, or carrier check against local, sandbox, or staging. Returns pass or fail, with the request and response.</td><td>Use a browser. Decide what to test. Post anywhere.</td></tr>
           </tbody>
         </table>
       </div>
@@ -433,12 +554,12 @@
       </ol>
       <div class="grid-2">
         <article class="card">
-          <h3>Scenarios, per application</h3>
-          <p>Every automation run is saved as a test scenario in a folder named for that application. A new application gets a new folder, and the scenarios start there. The next CDO task on that application reads this folder first.</p>
+          <h3>Scenarios, per application <span class="tag live">Live</span></h3>
+          <p>Passing AI tests are saved in a folder named for the application, for example <code>dashboard/</code> or <code>workspace/</code>. The next run on that application reads this folder first.</p>
         </article>
         <article class="card">
-          <h3>Auto-healing</h3>
-          <p>If a saved scenario fails, or the product has moved on, the agent updates or replaces that scenario. What the run showed is saved as knowledge, and the next task on the same application starts from it.</p>
+          <h3>Auto-healing <span class="tag live">Live</span></h3>
+          <p>A saved test that fails or no longer matches the product is updated or replaced, so the next run starts from a test that works.</p>
         </article>
       </div>
       <div class="grid-2" style="margin-top:12px">
@@ -472,7 +593,7 @@
         </article>
         <article class="card">
           <h3>Step 7 · Staging web app</h3>
-          <p>Target: the staging web app for that merge request. The same suite runs again. Fresh evidence is posted on the MR and in Jira.</p>
+          <p>Target: the staging web app for that merge request, where the app has a per-MR preview. Otherwise this step is skipped. The same suite runs again. Fresh evidence is posted on the MR and in Jira.</p>
         </article>
         <article class="card">
           <h3>Step 9 · Post-merge</h3>
@@ -490,7 +611,7 @@
         </article>
         <article class="card">
           <h3>Standing watch</h3>
-          <p>No model calls while the suite is running. Claude helped write the scenarios once. The runs are deterministic Playwright, on a GitHub CI schedule when that schedule is on.</p>
+          <p>No model calls while the suite is running. Claude helped write the scenarios once. The runs are deterministic Playwright, on a CI schedule when that schedule is on.</p>
         </article>
       </div>
       <div class="grid-2" style="margin-top:12px">
@@ -500,7 +621,7 @@
         </article>
         <article class="card">
           <p class="kicker">Example</p>
-          <p>Written once with Claude. On the hourly schedule it ran as plain Playwright on GitHub CI and caught a real regression, with no model in the loop. It still runs on demand.</p>
+          <p>Written once with Claude. While the hourly schedule was on, it ran as plain Playwright on CI and caught a real regression, with no model in the loop. It still runs on demand.</p>
         </article>
       </div>
 
@@ -531,69 +652,213 @@
           <p>The same discipline below the browser. Public API sends, outbound webhooks and carrier callbacks, verified against real staging.</p>
         </article>
         <article class="card">
-          <h3>Three web wiring skills <span class="tag live">Web</span></h3>
-          <p><code>qa-validation-in-dev-web</code>, <code>review-comment-live-verification-web</code> and <code>ticket-regression-suite-web</code> add the staging web app specifics to the generic skills.</p>
+          <h3>Web/Mobile app wiring <span class="tag live">Wiring</span></h3>
+          <p>The three web skills above share one wiring layer for the staging web app. It fills in that app’s paths, test account and per-merge-request preview. Same skills, with the app filled in.</p>
         </article>
       </div>
     </section>
 
     <section id="ai">
       <h2>AI planning, generation and agent take-over</h2>
-      <p class="sub">Validate is one flow. Catalog tests cover what already exists. AI rows cover the rest. A passing test goes to its verdict. A test that fails twice goes to the browser agent.</p>
+      <p class="sub">Validate is one flow. The form opened by <code>qualityhub validate</code> has a fixed AI-driven test type. Catalog tests cover what already exists. AI rows cover the rest. A passing test goes to its verdict. A test that fails twice goes to the browser agent.</p>
       <div class="grid-2">
         <article class="card">
           <h3>Plan</h3>
-          <p>Reads the Jira ticket and pull request changes. Writes feature checks, bug repro and edge cases, each with a priority. Missing data skips only that row and asks for the data. Unreachable backend cases are marked covered elsewhere, not forced through the UI.</p>
+          <p>Reads the Jira ticket and merge request changes. Writes feature checks, bug repro and edge cases, each with a priority. Missing data skips only that row and asks for the data. Unreachable backend cases are marked covered elsewhere, and are not forced through the UI.</p>
         </article>
         <article class="card">
           <h3>Generate, run, take over</h3>
-          <p>Writes a Playwright scenario per AI row. 90 seconds, one retry. A broken test is handed to a browser agent. Classify product bug versus test bug. Summarise a verdict for reviewers. Remaining rows skip when the run budget is reached — never marked passed.</p>
+          <p>Writes a Playwright scenario per AI row. 90 seconds, one retry. A broken test is handed to a browser agent. Classify product bug versus test bug. Summarise a verdict for reviewers. Remaining rows skip when the run budget is reached, and are never marked passed.</p>
         </article>
       </div>
       <div class="card" style="margin-top:12px; overflow:auto">
         <h3>Model routing and cost</h3>
-        <p>Each step uses the cheapest model that can do it. Any step can be switched with an environment variable, no code change. Planner trials: about $0.10–$0.16 per ticket.</p>
+        <p>Only AI-driven tests cost money. Catalog tests started from the Slack form are plain Playwright with no model calls, so they have no AI cost. Model spend comes only from <code>qualityhub validate</code> on a ticket or merge request. Every call goes through the LLM gateway, and the model is chosen per step. Any step can be switched with an environment variable, with no code change.</p>
         <table>
           <thead>
-            <tr><th>Step</th><th>Default</th><th>Why</th></tr>
+            <tr><th>Step</th><th>Model</th><th>Why</th></tr>
           </thead>
           <tbody>
-            <tr><td>Plan</td><td>Sonnet 5.5</td><td>Coverage, edge cases, data limits</td></tr>
-            <tr><td>Generate tests</td><td>Sonnet 5.5</td><td>Playwright that must pass safety checks</td></tr>
-            <tr><td>Browser agent</td><td>Sonnet 5.5</td><td>Drive Chrome and judge what it sees</td></tr>
-            <tr><td>Classify failure</td><td>Haiku 4.5</td><td>Product bug or test bug</td></tr>
-            <tr><td>Summary</td><td>Opus 5.5</td><td>Verdict worded for reviewers</td></tr>
+            <tr><td>Plan</td><td>claude-sonnet-5-5</td><td>Coverage, edge cases, data limits</td></tr>
+            <tr><td>Generate tests</td><td>claude-sonnet-5-5</td><td>Playwright that must pass safety checks</td></tr>
+            <tr><td>Browser agent</td><td>claude-sonnet-5-5</td><td>Drive Chrome and judge what it sees</td></tr>
+            <tr><td>Classify failure</td><td>claude-haiku-4-5</td><td>Product bug or test bug</td></tr>
+            <tr><td>Summary</td><td>claude-opus-5-5</td><td>Verdict worded for reviewers, only when a row failed or is unclear</td></tr>
           </tbody>
         </table>
-        <p style="margin-top:12px">Cap: $9 per validate run. When it is reached, remaining rows are Skipped: AI budget reached.</p>
+        <h3 style="margin-top:18px">Ticket / MR validation cost per run</h3>
+        <p>Measured from each run's cost record, kept with the CI job. Three recent validate runs:</p>
+        <table>
+          <thead>
+            <tr><th>Run</th><th>Total</th><th>Plan</th><th>Generate</th><th>Browser agent</th><th>Classify</th><th>Summary</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>Run 1</td><td>$0.48</td><td>$0.091</td><td>$0.294</td><td>$0.083</td><td>$0.002</td><td>$0.008</td></tr>
+            <tr><td>Run 2</td><td>$0.41</td><td>$0.094</td><td>$0.264</td><td>$0.032</td><td>$0.012</td><td>$0.009</td></tr>
+            <tr><td>Run 3</td><td>$0.38</td><td>$0.071</td><td>$0.229</td><td>$0.070</td><td>$0.010</td><td>$0.005</td></tr>
+          </tbody>
+        </table>
+        <p style="margin-top:12px">Generating the tests is the largest part, about 60% of a run. The summary step is under 1 cent. A catalog run costs $0 in AI; it uses only CI time. Cap: $9 per validate run. When it is reached, remaining rows are “Skipped: AI budget reached”.</p>
+      </div>
+      <div class="card" style="margin-top:12px; overflow:auto">
+        <h3>Verdicts</h3>
+        <p>An AI test gets 90 seconds and one retry. A second try that never reached its check goes to the browser agent. Failures are classified as product bug or test bug.</p>
+        <table>
+          <thead>
+            <tr><th>Row ends as</th><th>Meaning</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>Passed / Passed on retry</td><td>The check reached its assertion and held.</td></tr>
+            <tr><td>Failed (product bug)</td><td>The product misbehaved, with evidence attached.</td></tr>
+            <tr><td>Not finished (test / app / data)</td><td>The test, the app or the data got in the way, with the reason.</td></tr>
+            <tr><td>Unclear (needs a look)</td><td>The result cannot be called either way.</td></tr>
+            <tr><td>Skipped</td><td>Data limit, will not cover, or AI budget reached.</td></tr>
+            <tr><td>Cancelled</td><td>The requester cancelled before the row ran.</td></tr>
+          </tbody>
+        </table>
+        <p style="margin-top:12px">A run where AI rows were planned and none passed is Not validated, and is never shown as green.</p>
+      </div>
+      <div class="grid-2" style="margin-top:12px">
+        <article class="card">
+          <h3>AI test reliability</h3>
+          <ul>
+            <li>A navigation catalog lets AI tests open pages by URL.</li>
+            <li>Known marketing popups are closed whenever they appear.</li>
+            <li>Rows run on the right test account: WhatsApp rows on the WhatsApp line, and WABA pages only on a multi-WABA company.</li>
+            <li>A rule scopes table rows on pages with several tables.</li>
+          </ul>
+        </article>
+        <article class="card">
+          <h3>Saved AI tests <span class="tag train">In training</span></h3>
+          <p>Passing AI tests are saved in a folder named for the application. The next run on that application reads it first, and a saved test that fails or no longer matches the product is updated or replaced.</p>
+          <p>Passing AI tests can also be proposed to the canary repo as a merge request. Validate posts one result note on the merge request when the run ends, and does not comment while testing.</p>
+        </article>
+      </div>
+      <div class="card" style="margin-top:12px; overflow:auto">
+        <h3>Live page and cancel</h3>
+        <p>The live page is served by QualityHub. The final report is kept with the CI job and linked from Slack. The Slack card shows a short Planned line (“Planned N scenarios · X automated tests · Y AI-written”), progress, the final counts and the real job duration.</p>
+        <table>
+          <thead>
+            <tr><th>Row status</th><th>When</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>Waiting</td><td>Queued behind earlier rows.</td></tr>
+            <tr><td>Running</td><td>The test is executing.</td></tr>
+            <tr><td>Retry queued · first try failed</td><td>The first try failed and a retry is lined up.</td></tr>
+            <tr><td>Retrying</td><td>The second try is executing.</td></tr>
+            <tr><td>Passed / Failed</td><td>The row finished with a result.</td></tr>
+            <tr><td>Skipped</td><td>The row will not run, with the reason.</td></tr>
+            <tr><td>Cancelled</td><td>The requester cancelled before the row ran.</td></tr>
+          </tbody>
+        </table>
+        <p style="margin-top:12px">Only the requester can cancel: Cancel request on the card, or Cancel on their own form, which also stops runs already started, including the second part of a split run. Cancel takes effect between tests and between AI rows, checked at most every 20 seconds. Duplicate requests become a Following card.</p>
       </div>
     </section>
 
     <section id="status">
       <h2>What’s live</h2>
-      <div class="grid-2">
+      <p class="sub">As of 19 November 2026. Stable means it gives a real result every run. In training means it works end to end, but too many rows still end as Skipped or Unclear.</p>
+      <div class="grid-3">
         <article class="card">
-          <p class="kicker">Live</p>
-          <h3>Regression from Slack</h3>
+          <p class="kicker">Stable</p>
+          <h3>Slack form runs</h3>
           <ul>
             <li>Slack form, queue, cancel, duplicate handling</li>
-            <li>Playwright web run from that form</li>
-            <li>Live progress page and the HTML report</li>
-            <li>Slack thread updates, with Report opening the finished report</li>
-            <li><code>qualityhub validate</code> for a ticket or pull request</li>
+            <li>Playwright web run on CI, with no AI cost</li>
+            <li>Android app tests on a phone connected to the laptop</li>
+            <li>Live progress page and the report, with counts in the Slack thread</li>
           </ul>
         </article>
         <article class="card">
-          <p class="kicker">Live</p>
-          <h3>Also live, links omitted here</h3>
+          <p class="kicker">In training</p>
+          <h3>AI validate</h3>
           <ul>
-            <li>Jira, GitHub CI, and the LLM planner</li>
-            <li>Native mobile on a laptop-connected device</li>
-            <li>Browser agent, budget, and traces</li>
-            <li>CDO saves each run as a scenario under the application, and replaces a scenario that failed or needs an update</li>
-            <li>Company hosts and tokens are not published on this page</li>
+            <li><code>qualityhub validate</code> for a ticket or merge request, with optional data</li>
+            <li>AI plan, AI-written tests, browser agent take-over</li>
+            <li>Jira result comment with each row's screenshots and videos</li>
+            <li>One result note on the merge request</li>
+            <li>Passing AI tests saved per application</li>
           </ul>
         </article>
+        <article class="card">
+          <p class="kicker">In training</p>
+          <h3>Bug to fix</h3>
+          <ul>
+            <li>Create a Jira bug from a failed row</li>
+            <li>Yes, start fix hands it to CDO</li>
+            <li>CDO checks the bug first, then plans and writes the fix</li>
+            <li>Draft fix MR only after Approve on each step</li>
+            <li>Yes, run tests validates that fix MR again</li>
+            <li>Approve, Change and Skip in the thread. A reply of <code>yes</code> or <code>no</code> works too</li>
+          </ul>
+        </article>
+      </div>
+    </section>
+
+    <section id="next">
+      <h2>What’s next</h2>
+      <p class="sub">In order. The first three bring the skip rate down, which is what moves AI validate from In training to Stable.</p>
+      <div class="card" style="overflow:auto">
+        <table>
+          <thead>
+            <tr><th>Next</th><th>Why</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>Count saved AI tests correctly</td><td>Saved AI tests that pass in CI still show as “did not run”, so a good run looks worse than it is.</td></tr>
+            <tr><td>Teach the app guide</td><td>The right labels, links and test data per app, and a check of planned values against real staging data. Most skipped rows come from a wrong label or a value that cannot work on staging.</td></tr>
+            <tr><td>Hand over to the browser agent sooner</td><td>A stuck test waits two 90-second tries first. A validate run takes 25 to 28 minutes today.</td></tr>
+            <tr><td>Let the browser agent see the page</td><td>Inspect styles or read the screenshot. Checks on how something looks, such as button style, size or overlap, end as Unclear today.</td></tr>
+            <tr><td>Fuller Jira comment</td><td>Catalog test screenshots and videos, one row per catalog test. The comment should match the report row for row.</td></tr>
+            <tr><td>CDO in the thread</td><td>Buttons for its decisions, a way to push back on its findings, a check of the bug before it is filed in Jira, and the screenshots and videos passed through. Typed replies are easy to miss, and a test problem should not become a Jira bug.</td></tr>
+            <tr><td>Skip reasons that say how to unblock</td><td>For example, “add data: … to validate”, so people can fix data-limit skips themselves.</td></tr>
+            <tr><td>Run validate on its own</td><td>On the merge-request build before merge, and on staging after deploy. No manual trigger.</td></tr>
+            <tr><td>iOS app tests</td><td>Android only today.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="blockers">
+      <h2>Blockers</h2>
+      <p class="sub">These need someone outside the build work. The full list for running QualityHub as a team service is in the next section.</p>
+      <div class="card" style="overflow:auto">
+        <table>
+          <thead>
+            <tr><th>Blocker</th><th>What it blocks</th><th>Who acts</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>Hosting and an internal URL behind company SSO</td><td>The live page, report and the report link in Jira open only on one laptop. QualityHub stops when that laptop is off.</td><td>SRE</td></tr>
+            <tr><td>Slack app setup: Socket Mode, Interactivity, bot scopes</td><td>Real Slack buttons and the run form as a Slack modal, including the CDO decision buttons.</td><td>Slack app owner, Slack admin</td></tr>
+            <tr><td>Jira bot account</td><td>Bugs are filed under one engineer's name.</td><td>Jira admin</td></tr>
+            <tr><td>Device farm phones, one Android and one iOS</td><td>Mobile tests need a phone plugged into one laptop, and iOS cannot start.</td><td>Mobile team</td></tr>
+            <tr><td>Staging test data</td><td>A multi-WABA company we may use, and an agent set to another language. Those rows always end as Skipped: data limit.</td><td>Needs an owner</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="slack-driven">
+      <h2>What it needs to be fully Slack-driven</h2>
+      <p class="sub">Today QualityHub reads the channel every 5 seconds, and its buttons are links to a page served from one laptop. To make every step a click in Slack, open to the whole team, it needs the items below. Socket Mode support is already built and tested locally. It waits for the Slack app setup.</p>
+      <div class="card" style="overflow:auto">
+        <table>
+          <thead>
+            <tr><th>Need</th><th>What it unlocks</th><th>Who acts</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>Socket Mode on for the QualityHub Slack app, with an app-level token and the <code>connections:write</code> scope</td><td>Slack sends button clicks and form submits over an outbound websocket. No public URL or webhook to expose.</td><td>Slack app owner</td></tr>
+            <tr><td>Interactivity on for the same app</td><td>Run form as a Slack modal. Run tests, Cancel, Follow and Run anyway as real buttons. CDO Create Jira bug and Fix it buttons. The card shows who clicked.</td><td>Slack app owner</td></tr>
+            <tr><td>Bot token scopes: <code>chat:write</code>, <code>channels:history</code>, <code>groups:history</code>, <code>channels:read</code>, <code>groups:read</code>, <code>users:read</code>, <code>users:read.email</code>, <code>reactions:write</code>, <code>files:write</code></td><td>Post and update the run card in the thread, read requests, react, show who started or cancelled, match Jira people to Slack, and attach screenshots.</td><td>Slack admin</td></tr>
+            <tr><td>App reinstalled and invited to the QualityHub channel</td><td>The new token carries the approved scopes, and the bot can read and post there.</td><td>Slack app owner</td></tr>
+            <tr><td>Hosting for the QualityHub service: one small Python process, outbound only to Slack and GitHub</td><td>Runs without a laptop, stays on, and restarts on its own.</td><td>SRE, with us</td></tr>
+            <tr><td>Internal URL behind company SSO for the live run page <code>/r/QH-id</code> and the report</td><td>Teammates open live progress and the final report from the Slack link. Today both are on one laptop, so only that machine can open them.</td><td>SRE</td></tr>
+            <tr><td>Report storage: an S3 bucket, about 2 MB per run, kept 7 days, plus the small run database</td><td>Reports, screenshots, videos and traces survive restarts, and Slack links open them for 7 days after the run.</td><td>SRE</td></tr>
+            <tr><td>Secret store for the Slack bot token, Slack app-level token, git token and link-signing secret</td><td>No secrets in a local env file. Signed Cancel and Close links keep working after a move.</td><td>SRE</td></tr>
+            <tr><td>Jira bot account and API token, allowed to create bugs and links in each team's project (for example QH)</td><td>QualityHub files the bug as the bot, not as a person. Today the proof of concept uses one engineer's own token, so every bug shows that engineer as reporter.</td><td>Jira admin</td></tr>
+            <tr><td>GitHub project access for the canary project only</td><td>Start and read CI pipelines from the hosted service.</td><td>Project maintainer</td></tr>
+            <tr><td>Two dedicated devices in the device farm for native mobile: one Android, one iOS</td><td>All mobile tests run on these two devices, instead of a phone plugged into one laptop.</td><td>Mobile team</td></tr>
+          </tbody>
+        </table>
       </div>
     </section>
 
@@ -601,12 +866,13 @@
       <h2>Engineering decisions</h2>
       <div class="card">
         <ul>
-          <li>One agentic platform, two workflows — QualityHub starts a test; CDO assists on the ticket, saves the scenario under that application, and keeps what the run taught it.</li>
-          <li>One platform, two entry points — form for canary, validate for a ticket or pull request.</li>
-          <li>Failed = failed twice with evidence. Blocked twice = Skipped, with the reason. No unfinished rows.</li>
-          <li>Validate only reads pull requests. It never comments on them.</li>
+          <li>One agentic platform, two workflows: QualityHub starts a test; CDO assists on the ticket.</li>
+          <li>One platform, two entry points: the form for canary tests, validate for a ticket or merge request.</li>
+          <li>A failure is classified as a product bug or a test bug, with evidence. A row that did not finish says why.</li>
+          <li>A run where AI rows were planned and none passed is Not validated, and is never shown as green.</li>
+          <li>Validate posts one result note on the merge request when the run ends, and does not comment while testing.</li>
           <li>Only the person who asked can cancel, through a private button.</li>
-          <li>Traces only for failed tests. Reports behind SSO.</li>
+          <li>Traces only for failed tests. The live page is served by QualityHub. The final report is kept with the CI job.</li>
           <li>Humans stay in the loop: AI proposes, automation executes, people own the verdict rules and the budget.</li>
         </ul>
       </div>
@@ -625,10 +891,10 @@
   </footer>
   <script>
     var copy = [
-      { label: "Ad-hoc or validate", title: "Start from Slack", body: "Pick tests by keyword or feature, or post qualityhub validate with a ticket or pull request. Duplicates become a Following card. Only the requester can cancel." },
-      { label: "Shared runner", title: "One queue, GitHub CI", body: "One run at a time. Queued requests wait. The plan job writes the plan. The run job executes web checks, native mobile on a laptop-connected device, and, in the AI flow, generated tests." },
-      { label: "Progress", title: "Live page and Slack updates", body: "The page tails the CI job log test by test. The Slack thread is posted to as it queues, starts and finishes — with a live progress link." },
-      { label: "Evidence", title: "Report, then Slack counts", body: "Request details, pass/fail/skip per area, skip reasons, videos and traces. Slack gets the finished counts and a link back to the shareable report." }
+      { label: "Ad-hoc or validate", title: "Start from Slack", body: "Pick tests by keyword or feature, or post qualityhub validate with a ticket or merge request link. Duplicates become a Following card. Only the requester can cancel." },
+      { label: "Shared runner", title: "One queue, CI", body: "One run at a time. Queued requests wait. The plan job writes the plan. The run job executes the web checks and, in the AI flow, the generated tests. Native mobile runs on the laptop, because CI cannot see a USB phone." },
+      { label: "Progress", title: "Live page and Slack updates", body: "The page tails the CI job log test by test. The Slack thread is posted to as it queues, starts and finishes, with a live progress link." },
+      { label: "Evidence", title: "Report, then Slack counts", body: "Request details, pass/fail/skip per area, skip reasons, videos and traces. Slack gets the finished counts and a link to the report, which is kept with the CI job." }
     ];
     var view = document.getElementById("demo-view");
     var buttons = document.querySelectorAll("[data-step]");

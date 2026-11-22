@@ -173,6 +173,7 @@ h3 { margin: 0 0 8px; font-size: 16px; }
   vertical-align: 1px;
 }
 .tag.live { color: #06281c; background: var(--teal); }
+.tag.train { color: #bfdbfe; background: rgba(96, 165, 250, 0.16); }
 .tag.next { color: #fbbf24; background: rgba(251, 191, 36, 0.12); }
 .grid-2, .grid-3 { display: grid; gap: 12px; }
 .grid-2 { grid-template-columns: 1fr 1fr; }
@@ -211,6 +212,22 @@ h3 { margin: 0 0 8px; font-size: 16px; }
   font-size: 13px;
 }
 .cdo-steps p { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.55; }
+.flow { margin: 8px 0 0; padding: 0; list-style: none; }
+.flow > li { margin-top: 16px; }
+.flow h3 { font-size: 15px; }
+.flow h3 span {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  margin-right: 8px;
+  border-radius: 999px;
+  background: rgba(46, 230, 166, 0.14);
+  color: var(--teal);
+  font-size: 12px;
+  vertical-align: 1px;
+}
+.flow ul { margin: 8px 0 0; }
 .card ul { margin: 0; padding-left: 18px; }
 .card li { margin: 7px 0; }
 .arch {
