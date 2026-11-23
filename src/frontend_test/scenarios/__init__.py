@@ -1,1 +1,1 @@
-"""Messaging canary scenarios."""
+"""Canary scenarios."""
