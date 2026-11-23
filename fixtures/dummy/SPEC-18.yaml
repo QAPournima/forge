@@ -1,0 +1,11 @@
+kind: specification
+key: SPEC-18
+title: Cart total stays visible on the shop
+prd:
+  - The cart total stays on the page while the shopper browses.
+  - Adding headphones does not hide the total.
+  - No payment is taken.
+tickets:
+  - key: HAR-220
+    summary: Cart total stays visible on the shop
+pull_request: https://github.com/example/shop/pull/43

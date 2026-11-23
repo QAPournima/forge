@@ -1,0 +1,8 @@
+kind: ticket
+key: ATL-77
+url: https://jira.example.com/browse/ATL-77
+summary: Leave the shop before payment
+description: >
+  A shopper can leave the amazon.com shop with headphones in the cart and stop before payment.
+tags: [amazon, headphones, cart, shop]
+pull_request: https://github.com/example/shop/pull/45

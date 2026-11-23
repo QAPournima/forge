@@ -1,0 +1,55 @@
+# Keeps the QualityHub bot listening for Slack (or Teams) messages.
+# GitHub-hosted runners stop after a few hours, so this job is for a
+# self-hosted runner that stays online. Add the runner to the repository
+# and give it the label "qualityhub".
+name: Listen
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "src/ondemand/**"
+      - "catalog.yaml"
+      - ".github/workflows/listen.yml"
+
+jobs:
+  listen:
+    runs-on: [self-hosted, qualityhub]
+    timeout-minutes: 43200
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install
+        run: |
+          python3.11 -m venv .venv
+          .venv/bin/pip install -e ".[dev]"
+      - name: Serve
+        env:
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          SLACK_APP_TOKEN: ${{ secrets.SLACK_APP_TOKEN }}
+          SLACK_SIGNING_SECRET: ${{ secrets.SLACK_SIGNING_SECRET }}
+          SLACK_CHANNEL: ${{ secrets.SLACK_CHANNEL }}
+          SLACK_CHANNEL_NAME: ${{ secrets.SLACK_CHANNEL_NAME }}
+          RUN_SECRET: ${{ secrets.RUN_SECRET }}
+          PUBLIC_URL: ${{ secrets.PUBLIC_URL }}
+          QH_CHAT: ${{ vars.QH_CHAT }}
+          QH_TRACKER: ${{ vars.QH_TRACKER }}
+          QH_GIT: ${{ vars.QH_GIT }}
+          JIRA_BASE_URL: ${{ secrets.JIRA_BASE_URL }}
+          JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
+          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+          GITHUB_API_BASE: ${{ secrets.GITHUB_API_BASE }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLAB_API_BASE: ${{ secrets.GITLAB_API_BASE }}
+          GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
+          AZURE_ORG_URL: ${{ secrets.AZURE_ORG_URL }}
+          AZURE_PROJECT: ${{ secrets.AZURE_PROJECT }}
+          AZURE_TOKEN: ${{ secrets.AZURE_TOKEN }}
+          TEAMS_WEBHOOK_URL: ${{ secrets.TEAMS_WEBHOOK_URL }}
+          TEAMS_CHANNEL: ${{ secrets.TEAMS_CHANNEL }}
+          QH_RUNNER: local
+          CANARY_DIR: ${{ github.workspace }}
+          PORT: "8010"
+        run: |
+          export PYTHONPATH=src
+          .venv/bin/python -m ondemand.cli serve

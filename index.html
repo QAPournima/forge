@@ -3,23 +3,23 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>QualityHub | AI-Powered Quality Engineering &amp; Agentic QA Validation Platform</title>
-  <meta name="description" content="AI-powered quality engineering platform connecting Slack, Jira, GitHub, Playwright, native mobile and AI agents for planning, execution, investigation and reporting." />
+  <title>FORGE | Open-source agentic engineering platform</title>
+  <meta name="description" content="An AI-powered engineering platform that transforms requirements into PRDs, generates development tickets, builds features, validates changes, identifies bugs and drives fixes through automated retesting." />
   <link rel="canonical" href="https://qapournima.github.io/qualityhub/" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=cdo4" />
+  <link rel="stylesheet" href="./styles.css?v=forge1" />
 </head>
 <body id="top">
   <header class="nav">
     <div class="wrap nav-inner">
-      <a class="brand" href="./index.html" aria-label="QualityHub">
+      <a class="brand" href="./index.html" aria-label="FORGE">
         <svg class="mark" viewBox="0 0 64 64" aria-hidden="true">
           <rect width="64" height="64" rx="16" fill="#0B1F33"/>
           <circle cx="32" cy="32" r="16" fill="none" stroke="#ffffff" stroke-width="5"/>
           <path d="M22.5 33.5 29 40.2 42.5 25" fill="none" stroke="#2EE6A6" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
         </svg>
-        QualityHub
+        FORGE
       </a>
       <nav class="nav-links">
         <a href="#built">System</a>
@@ -39,9 +39,9 @@
   <main class="wrap">
     <section class="hero">
       <div class="hero-copy">
-        <p class="kicker">First FDE project</p>
-        <h1>AI-Powered Quality Engineering &amp; Agentic QA Validation Platform</h1>
-        <p class="lede">Test a ticket, a merge request or the whole app from Slack, and hand a real bug to CDO for a fix. QualityHub and CDO are one agentic platform. A Slack message starts a QualityHub run and ends in a report. CDO stays on the ticket as the QA assistant. Form runs are stable. AI validate, saved AI tests and the bug-to-fix hand-off are live and still being tuned.</p>
+        <p class="kicker">Open-source agentic engineering platform</p>
+        <h1>From idea to production-ready software.</h1>
+        <p class="lede">An AI-powered engineering platform that transforms requirements into PRDs, generates development tickets, builds features, validates changes, identifies bugs and drives fixes through automated retesting.</p>
         <div class="states">
           <span class="pill live">Live</span>
         </div>
@@ -50,9 +50,9 @@
           <a class="btn btn-ghost" href="https://qapournima.github.io/QAPournima/">Back to CV</a>
         </div>
       </div>
-      <aside class="report-preview" aria-label="Sample of the QualityHub report">
+      <aside class="report-preview" aria-label="Sample of the FORGE report">
         <div class="rp-top">
-          <span class="rp-brand">QualityHub test report · QH-1000</span>
+          <span class="rp-brand">FORGE test report · QH-1000</span>
           <span class="rp-fail">Failed</span>
         </div>
         <h2>QH-000 validation</h2>
@@ -69,28 +69,29 @@
 
     <section id="built">
       <h2>Flagship engineering project</h2>
-      <p class="sub">QualityHub and CDO are one agentic platform: two workflows, one Slack channel, one bot. Connecting the systems, designing the workflow, and shipping something engineers can run from Slack. Every item below is live. Items marked In training work end to end and are still being tuned. Company links and tokens are left off this page.</p>
+      <p class="sub">FORGE and CDO are one agentic platform: two workflows, one Slack channel, one bot. Connecting the systems, designing the workflow, and shipping something engineers can run from Slack. Every item below is live. Items marked In training work end to end and are still being tuned. Company links and tokens are left off this page.</p>
       <ul class="built">
         <li><span class="tag live">Live</span><strong>Slack</strong> to start a run and to receive queue, live progress and result updates in the same thread.</li>
         <li><span class="tag live">Live</span><strong>Jira</strong>, to read the ticket, post the validation result with screenshots and videos, and file bugs on request.</li>
         <li><span class="tag live">Live</span><strong>GitHub</strong> merge requests and CI pipelines, to plan and run.</li>
         <li><span class="tag live">Live</span><strong>AI-found tests to the test catalog.</strong> An AI test that passes and covers something new is proposed as a merge request to the canary test catalog, and its owner is tagged in Slack to review it.</li>
         <li><span class="tag live">Live</span><strong>Ask CDO on a product bug.</strong> When a validation run finds a likely product bug, the requester gets a private Fix it link in the thread. Fix it hands the bug, its evidence and the report to CDO, which starts the fix flow and posts back in the same thread.</li>
-        <li><span class="tag live">Live</span><strong>Bug ticket first, fix on request.</strong> On a likely product bug the requester can create a Jira bug. It is filed in the selected team's Jira project (for example QH-000) with steps, expected and actual result, evidence and the report link, linked to the ticket that was validated, and the key is posted in the thread. QualityHub then asks whether to start the fix. Yes starts the CDO fix flow on that bug. No leaves the Jira key in the thread.</li>
-        <li><span class="tag live">Live</span><strong>Validate the fix.</strong> After CDO opens the fix merge request, the thread asks whether to run QualityHub validate against it. Yes starts the QA validation flow again on that MR. No leaves the draft for review.</li>
+        <li><span class="tag live">Live</span><strong>Bug ticket first, fix on request.</strong> On a likely product bug the requester can create a Jira bug. It is filed in the selected team's Jira project (for example QH-000) with steps, expected and actual result, evidence and the report link, linked to the ticket that was validated, and the key is posted in the thread. FORGE then asks whether to start the fix. Yes starts the CDO fix flow on that bug. No leaves the Jira key in the thread.</li>
+        <li><span class="tag live">Live</span><strong>Validate the fix.</strong> After CDO opens the fix merge request, the thread asks whether to run FORGE validate against it. Yes starts the QA validation flow again on that MR. No leaves the draft for review.</li>
+        <li><span class="tag live">Live</span><strong>From a specification.</strong> <code>qualityhub specify</code> turns a specification into a PRD, then tickets, then code and a pull request. Yes runs QA on that change. A bug is fixed and the loop runs again. Enable auto mode on the start card, the <code>qualityhub</code> form, or the validate form to run that loop without an approval stop. A failed check is remembered for the next pass. Leave the box off and each step still waits for you.</li>
         <li><span class="tag live">Live</span><strong>LLM gateway</strong> with a model per step for planning, generating, investigating and summarising.</li>
         <li><span class="tag live">Live</span><strong>Playwright</strong> for web: the canary suite and AI-written tests.</li>
         <li><span class="tag live">Live</span><strong>Browser agent</strong> for investigating failures.</li>
         <li><span class="tag live">Live</span><strong>Budget, safety and evidence</strong> — cost caps, Failed vs Skipped rules, traces and a report.</li>
         <li><span class="tag live">Live</span><strong>Native mobile.</strong> Android is live on a phone connected to the laptop (USB or Wi-Fi). iOS is next. It runs the existing Behave mobile suite and AI scenarios that call its page objects, in the same Slack thread and live page, with a device screenshot and screen recording. CI cannot see a USB phone, so mobile runs on the laptop.</li>
-        <li><span class="tag train">In training</span><strong>AI tests saved per application, with auto-healing.</strong> When QualityHub validates a merge request or ticket, AI-generated tests that pass are saved in a folder named for the application, for example <code>dashboard/</code> or <code>workspace/</code>. The next run on that application reads that folder first. A saved test that fails or no longer matches the product is updated or replaced. Passing AI tests can also be proposed to the canary repo as a merge request.</li>
+        <li><span class="tag train">In training</span><strong>AI tests saved per application, with auto-healing.</strong> When FORGE validates a merge request or ticket, AI-generated tests that pass are saved in a folder named for the application, for example <code>dashboard/</code> or <code>workspace/</code>. The next run on that application reads that folder first. A saved test that fails or no longer matches the product is updated or replaced. Passing AI tests can also be proposed to the canary repo as a merge request.</li>
       </ul>
     </section>
 
     <section id="problem">
       <h2>The problem</h2>
       <p class="sub">Teams now develop features using AI, and many teams don't have QA. The live safety net is an automation suite that covers only part of the app: BAU functionality or P0 tests. Fast changes still need a check, and another team still needs a way to run that suite on a build.</p>
-      <p class="sub">Quality is owned at company level. Every engineer is responsible for the quality of the feature they build: it works as intended, nothing existing breaks, and the change has no side effects. As development moved to AI, that part of the work slipped. QualityHub puts the QA step back into AI-driven development. Validation adds a few minutes, enough time to grab a coffee while QualityHub handles the testing.</p>
+      <p class="sub">Quality is owned at company level. Every engineer is responsible for the quality of the feature they build: it works as intended, nothing existing breaks, and the change has no side effects. As development moved to AI, that part of the work slipped. FORGE puts the QA step back into AI-driven development. Validation adds a few minutes, enough time to grab a coffee while FORGE handles the testing.</p>
       <div class="grid-2">
         <article class="card">
           <h3>Before</h3>
@@ -105,9 +106,9 @@
         <article class="card">
           <h3>After</h3>
           <ul>
-            <li>An engineer asks QualityHub to test a merge request or a ticket, or uses the Slack form to run non-regression and see that fast development left the app intact.</li>
+            <li>An engineer asks FORGE to test a merge request or a ticket, or uses the Slack form to run non-regression and see that fast development left the app intact.</li>
             <li>The same Slack form drives an automation framework the team already built. That run uses the existing suite. Any team starts it on the build, with no wait for the owners to trigger it.</li>
-            <li>CDO covers validation for a team that has no QA. The AI-driven workflow runs the check. The scenario it created is saved, so QualityHub can run it later.</li>
+            <li>CDO covers validation for a team that has no QA. The AI-driven workflow runs the check. The scenario it created is saved, so FORGE can run it later.</li>
           </ul>
         </article>
       </div>
@@ -115,7 +116,7 @@
 
     <section id="platform">
       <h2>Not a test runner. A platform.</h2>
-      <p class="sub">QualityHub sits between how people work (Slack, Jira, merge requests) and how software is proven (Playwright for web, Appium and the mobile suite on a laptop-connected phone, GitHub CI, traces, reports). Humans stay in control: who can cancel, what data is missing, what is Failed versus Skipped, and when AI is allowed to spend.</p>
+      <p class="sub">FORGE sits between how people work (Slack, Jira, merge requests) and how software is proven (Playwright for web, Appium and the mobile suite on a laptop-connected phone, GitHub CI, traces, reports). Humans stay in control: who can cancel, what data is missing, what is Failed versus Skipped, and when AI is allowed to spend.</p>
       <div class="grid-3">
         <article class="card"><h3>Accessible</h3><p>Slack form or <code>qualityhub validate</code>. No terminal. Queue, duplicates and cancel are first-class.</p></article>
         <article class="card"><h3>Intelligent</h3><p>The planner reads the ticket and merge request, writes coverage, data limits and priorities. Models are routed per step.</p></article>
@@ -124,28 +125,65 @@
     </section>
 
     <section id="architecture">
-      <h2>Architecture and stack — QualityHub</h2>
-      <p class="sub">A live request moves through Slack and Jira, into QualityHub, then GitHub CI. From there it splits: Playwright for web, native mobile on a laptop-connected phone, and the LLM gateway for planning and investigation. Everything lands in one report, and the same Slack thread gets the queue, live progress and the final counts. AI tests that pass go to the test catalog, saved per application with self-healing and proposed as a merge request. A likely product bug can be filed in Jira and handed to the CDO agent. CDO and GitHub then open a fix merge request. If you say yes, that MR comes back into QualityHub and the validation flow starts again.</p>
-      <div class="arch" aria-label="Live architecture flow from Slack and Jira through QualityHub, GitHub CI, Playwright, native mobile and LLMs to a report, then from the CDO fix merge request back into validation">
+      <h2>Architecture and stack — FORGE</h2>
+      <div class="lifecycle" aria-label="FORGE continuous engineering lifecycle">
+        <p class="lifecycle-name">FORGE</p>
+        <p class="lifecycle-kicker">Open-source agentic engineering platform</p>
+        <h3>From idea to production-ready software.</h3>
+        <p>An AI-powered engineering platform that transforms requirements into PRDs, generates development tickets, builds features, validates changes, identifies bugs and drives fixes through automated retesting.</p>
+        <div class="lifecycle-track">
+          <span>Slack</span>
+          <span class="arr" aria-hidden="true">→</span>
+          <span>Requirements</span>
+          <span class="arr" aria-hidden="true">→</span>
+          <span>PRD</span>
+          <span class="arr" aria-hidden="true">→</span>
+          <span>Tickets</span>
+        </div>
+        <div class="lifecycle-down" aria-hidden="true">↓</div>
+        <div class="lifecycle-loop">DEVELOP → MR → QA → BUG → FIX → RETEST</div>
+        <p class="lifecycle-foot">One continuous engineering lifecycle</p>
+      </div>
+      <p class="sub">Every flow starts in Slack. The next step is the requirement, the ticket, or the merge request. A requirement becomes a PRD, then tickets. Auto mode is chosen on that same Slack message. Turned on, it continues DEVELOP → MR → QA → BUG → FIX → RETEST without an approval stop and remembers a failed check. Leave it off and each step still waits. From FORGE the run goes to GitHub CI, then Playwright for web, native mobile on a laptop-connected phone, and the LLM gateway. Everything lands in one report. A likely product bug can be filed and handed to the CDO agent. The fix merge request comes back into FORGE and validation starts again.</p>
+      <div class="arch" aria-label="Live architecture flow starting in Slack, then requirements, PRD and tickets, through FORGE and auto mode, then Jira, GitHub CI, Playwright, native mobile and LLMs to a report, and from the fix merge request back into validation">
         <p class="arch-live"><span class="arch-dot"></span> Live data flow</p>
         <div class="arch-board">
-          <svg class="arch-base" viewBox="0 0 1140 720" role="presentation">
+          <svg class="arch-base" viewBox="0 0 1140 840" role="presentation">
             <g class="node" data-flow="0">
-              <rect class="box cyan" x="36" y="48" width="200" height="72" rx="16"/>
-              <text class="t1" x="136" y="80">Slack</text>
-              <text class="t2" x="136" y="100">request · live updates</text>
+              <rect class="box cyan" x="36" y="8" width="160" height="72" rx="16"/>
+              <text class="t1" x="116" y="38">Slack</text>
+              <text class="t2" x="116" y="58">every flow starts here</text>
             </g>
+            <g class="node" data-flow="12">
+              <rect class="box blue" x="232" y="8" width="155" height="72" rx="16"/>
+              <text class="t1" x="309" y="38">Requirements</text>
+              <text class="t2" x="309" y="58">next step</text>
+            </g>
+            <g class="node" data-flow="13">
+              <rect class="box blue" x="423" y="8" width="130" height="72" rx="16"/>
+              <text class="t1" x="488" y="50">PRD</text>
+            </g>
+            <g class="node" data-flow="14">
+              <rect class="box blue" x="589" y="8" width="145" height="72" rx="16"/>
+              <text class="t1" x="661" y="50">Tickets</text>
+            </g>
+            <g class="node" data-flow="15">
+              <rect class="box gold" x="770" y="8" width="334" height="72" rx="16"/>
+              <text class="t1" x="937" y="38">Auto mode</text>
+              <text class="t2" x="937" y="58">chosen on the Slack start</text>
+            </g>
+            <g transform="translate(0,110)">
             <g class="node" data-flow="1">
-              <rect class="box blue" x="36" y="144" width="200" height="72" rx="16"/>
-              <text class="t1" x="136" y="176">Jira / PR</text>
-              <text class="t2" x="136" y="196">read only</text>
+              <rect class="box blue" x="36" y="48" width="200" height="72" rx="16"/>
+              <text class="t1" x="136" y="80">Jira / PR</text>
+              <text class="t2" x="136" y="100">read only</text>
             </g>
             <g class="node" data-flow="2">
               <rect class="box violet hub" x="280" y="48" width="300" height="168" rx="20"/>
-              <text class="t1 big" x="430" y="100">QualityHub</text>
-              <text class="t2" x="430" y="128">queue · cancel · plans</text>
-              <text class="t2" x="430" y="148">planner · generator · agent</text>
-              <text class="t2" x="430" y="168">verdict · budget · live page</text>
+              <text class="t1 big" x="430" y="96">FORGE</text>
+              <text class="t2" x="430" y="122">requirements · PRD · tickets</text>
+              <text class="t2" x="430" y="142">auto mode · one retest</text>
+              <text class="t2" x="430" y="166">queue · plans · live page</text>
             </g>
             <g class="node" data-flow="3">
               <rect class="box gold" x="640" y="48" width="200" height="72" rx="16"/>
@@ -192,9 +230,10 @@
               <text class="t1" x="960" y="638">CDO agent</text>
               <text class="t2" x="960" y="660">creates the fix MR</text>
             </g>
-            <text class="t2" x="780" y="16">Yes, validate the fix MR</text>
+            <text class="t2" x="780" y="0">Yes, validate the fix MR</text>
+            </g>
           </svg>
-          <svg class="arch-overlay" viewBox="0 0 1140 720" role="presentation">
+          <svg class="arch-overlay" viewBox="0 0 1140 840" role="presentation">
             <defs>
               <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
                 <feGaussianBlur stdDeviation="3" result="b"/>
@@ -202,8 +241,14 @@
               </filter>
             </defs>
             <g class="wire-solid">
+              <path d="M196 44 H220"/>
+              <path d="M387 44 H411"/>
+              <path d="M553 44 H577"/>
+              <path d="M734 44 H758"/>
+              <path d="M488 80 V158"/>
+              <path d="M116 80 V158"/>
+              <g transform="translate(0,110)">
               <path d="M236 84 H268"/>
-              <path d="M236 180 H268"/>
               <path d="M580 84 H628"/>
               <path d="M840 84 H888"/>
               <path d="M1000 120 V266 H355 V306"/>
@@ -212,16 +257,23 @@
               <path d="M355 406 V458"/>
               <path d="M655 406 V458"/>
               <path d="M1000 406 V458"/>
-              <path class="return" d="M248 510 H18 V84 H28"/>
+              <path class="return" d="M248 510 H18 V-66 H36"/>
               <path d="M380 550 V600"/>
               <path d="M670 550 V600"/>
               <path d="M960 550 V600"/>
               <path class="return" d="M670 688 V708 H1132 V22 H500 V36"/>
               <path class="return" d="M960 688 V708"/>
+              </g>
             </g>
             <g class="wire-dash">
-              <path id="p-slack" d="M236 84 H268"/>
-              <path id="p-jira" d="M236 180 H268"/>
+              <path id="p-slack" d="M196 44 H220"/>
+              <path id="p-req" d="M387 44 H411"/>
+              <path id="p-prd" d="M553 44 H577"/>
+              <path id="p-auto" d="M734 44 H758"/>
+              <path id="p-prd-hub" d="M488 80 V158"/>
+              <path id="p-slack-jira" d="M116 80 V158"/>
+              <g transform="translate(0,110)">
+              <path id="p-jira" d="M236 84 H268"/>
               <path id="p-hub-gh" d="M580 84 H628"/>
               <path id="p-gh-ci" d="M840 84 H888"/>
               <path id="p-ci-web" d="M1000 120 V266 H355 V306"/>
@@ -230,16 +282,23 @@
               <path id="p-web-rep" d="M355 406 V458"/>
               <path id="p-mob-rep" d="M655 406 V458"/>
               <path id="p-llm-rep" d="M1000 406 V458"/>
-              <path id="p-rep-slack" class="return" d="M248 510 H18 V84 H28"/>
+              <path id="p-rep-slack" class="return" d="M248 510 H18 V-66 H36"/>
               <path id="p-rep-cat" d="M380 550 V600"/>
               <path id="p-rep-gh" d="M670 550 V600"/>
               <path id="p-rep-cdo" d="M960 550 V600"/>
               <path id="p-fix-validate" class="return" d="M670 688 V708 H1132 V22 H500 V36"/>
               <path id="p-cdo-loop" class="return" d="M960 688 V708"/>
+              </g>
             </g>
             <g class="arrows" fill="#5eead4">
+              <polygon points="220,37 232,44 220,51"/>
+              <polygon points="411,37 423,44 411,51"/>
+              <polygon points="577,37 589,44 577,51"/>
+              <polygon points="758,37 770,44 758,51"/>
+              <polygon points="481,146 488,158 495,146"/>
+              <polygon points="109,146 116,158 123,146"/>
+              <g transform="translate(0,110)">
               <polygon points="268,77 280,84 268,91"/>
-              <polygon points="268,173 280,180 268,187"/>
               <polygon points="628,77 640,84 628,91"/>
               <polygon points="888,77 900,84 888,91"/>
               <polygon points="348,306 355,318 362,306"/>
@@ -248,14 +307,21 @@
               <polygon points="348,458 355,470 362,458"/>
               <polygon points="648,458 655,470 662,458"/>
               <polygon points="993,458 1000,470 1007,458"/>
-              <polygon class="return" points="28,77 36,84 28,91"/>
+              <polygon class="return" points="24,-73 36,-66 24,-59"/>
               <polygon points="373,588 380,600 387,588"/>
               <polygon points="663,588 670,600 677,588"/>
               <polygon points="953,588 960,600 967,588"/>
               <polygon class="return" points="493,36 500,48 507,36"/>
+              </g>
             </g>
             <g class="packets">
-              <circle class="pkt" r="5" fill="#5eead4" filter="url(#glow)"><animateMotion dur="2.2s" repeatCount="indefinite"><mpath href="#p-slack"/></animateMotion></circle>
+              <circle class="pkt" r="5" fill="#7dd3fc" filter="url(#glow)"><animateMotion dur="1.6s" repeatCount="indefinite"><mpath href="#p-req"/></animateMotion></circle>
+              <circle class="pkt" r="5" fill="#7dd3fc" filter="url(#glow)"><animateMotion dur="1.6s" repeatCount="indefinite"><mpath href="#p-prd"/></animateMotion></circle>
+              <circle class="pkt" r="5" fill="#fbbf24" filter="url(#glow)"><animateMotion dur="1.8s" repeatCount="indefinite"><mpath href="#p-auto"/></animateMotion></circle>
+              <circle class="pkt" r="5" fill="#5eead4" filter="url(#glow)"><animateMotion dur="1.8s" repeatCount="indefinite"><mpath href="#p-prd-hub"/></animateMotion></circle>
+              <circle class="pkt" r="5" fill="#5eead4" filter="url(#glow)"><animateMotion dur="1.6s" repeatCount="indefinite"><mpath href="#p-slack"/></animateMotion></circle>
+              <circle class="pkt" r="5" fill="#5eead4" filter="url(#glow)"><animateMotion dur="1.6s" repeatCount="indefinite"><mpath href="#p-slack-jira"/></animateMotion></circle>
+              <g transform="translate(0,110)">
               <circle class="pkt" r="5" fill="#7dd3fc" filter="url(#glow)"><animateMotion dur="2.6s" repeatCount="indefinite"><mpath href="#p-jira"/></animateMotion></circle>
               <circle class="pkt" r="5" fill="#c4b5fd" filter="url(#glow)"><animateMotion dur="2.1s" repeatCount="indefinite"><mpath href="#p-hub-gh"/></animateMotion></circle>
               <circle class="pkt" r="5" fill="#fbbf24" filter="url(#glow)"><animateMotion dur="2s" repeatCount="indefinite"><mpath href="#p-gh-ci"/></animateMotion></circle>
@@ -271,20 +337,21 @@
               <circle class="pkt" r="4.5" fill="#c4b5fd" filter="url(#glow)"><animateMotion dur="2s" repeatCount="indefinite"><mpath href="#p-rep-cdo"/></animateMotion></circle>
               <circle class="pkt return" r="5" fill="#fbbf24" filter="url(#glow)"><animateMotion dur="4.8s" repeatCount="indefinite"><mpath href="#p-fix-validate"/></animateMotion></circle>
               <circle class="pkt return" r="4.5" fill="#fbbf24" filter="url(#glow)"><animateMotion dur="1.2s" repeatCount="indefinite"><mpath href="#p-cdo-loop"/></animateMotion></circle>
+              </g>
             </g>
           </svg>
         </div>
       </div>
       <div class="grid-3" style="margin-top:14px">
-        <article class="card"><h3>Interface</h3><p>Slack to start the run. The same thread gets queued, live progress and the finished counts, plus the live page <code>/r/QH-id</code>, with the final report linked from Slack.</p></article>
-        <article class="card"><h3>Execution</h3><p>Python service, GitHub CI, Playwright for web, browser agent. Native mobile is Android live on a laptop-connected phone, with iOS next. A passing AI test is saved per application with self-healing and proposed to the test catalog as a merge request. A likely product bug can be filed in Jira and, if the requester says yes, handed to the CDO agent. When CDO and GitHub have a fix MR, yes starts QualityHub validate on it again.</p></article>
+        <article class="card"><h3>Interface</h3><p>Slack to start the run. Enable auto mode on the <code>qualityhub</code> form, the validate form, or the specify start card. The same thread gets queued, live progress and the finished counts, plus the live page <code>/r/QH-id</code>, with the final report linked from Slack.</p></article>
+        <article class="card"><h3>Execution</h3><p>Python service, GitHub CI, Playwright for web, browser agent. Native mobile is Android live on a laptop-connected phone, with iOS next. A passing AI test is saved per application with self-healing and proposed to the test catalog as a merge request. A likely product bug can be filed in Jira and, if the requester says yes, handed to the CDO agent. When CDO and GitHub have a fix MR, yes starts FORGE validate on it again.</p></article>
         <article class="card"><h3>Intelligence</h3><p>LLM Gateway. Plan, generate, agent, classify and summarise each get their own model.</p></article>
       </div>
     </section>
 
     <section id="workflow">
       <h2>Slack to report — and back to Slack</h2>
-      <p class="sub">Two ways in. The form runs existing canary tests. <code>qualityhub validate</code> tests one ticket or merge request. Both share the same queue, CI job, live page and report. The Slack thread is updated as the run queues, starts and finishes. Native mobile runs in the same flow, on a phone connected to the laptop.</p>
+      <p class="sub">Four ways in. The form runs existing canary tests. <code>qualityhub validate</code> tests one ticket or merge request. <code>qualityhub develop</code> builds the ticket and opens a merge request before that test. <code>qualityhub specify</code> starts from a specification: a PRD, then tickets, then code and a pull request, then QA. The <code>qualityhub</code> form, the validate form, and the specify start card each have an Enable auto mode checkbox. Leave it off and each step waits for you. Turn it on and the agents continue through the merge request, QA, the bug, the fix, and one retest. Up to 3 QA sessions run at once, and a fourth waits. Up to 3 developments and 3 specifications can be open at once. A run that starts its tests uses a QA slot. They share the same live page and report. The Slack thread is updated as the run queues, starts and finishes. Native mobile runs in the same flow, on a phone connected to the laptop.</p>
       <div class="demo">
         <div class="demo-steps" role="tablist" aria-label="Platform walkthrough">
           <button type="button" data-step="0" aria-current="true">1. Ask in Slack</button>
@@ -313,7 +380,7 @@
             </li>
             <li>
               <h3><span>2</span>Run on the run page</h3>
-              <p>QualityHub checks for the same request first.</p>
+              <p>FORGE checks for the same request first.</p>
               <ul>
                 <li>New request: queued, with a summary card in the thread.</li>
                 <li>Same request running, queued or just finished: Live progress / Results, Notify me when it ends, Run anyway.</li>
@@ -365,11 +432,55 @@
             </li>
             <li>
               <h3><span>6</span>Validate the fix MR</h3>
-              <p>The thread asks whether to run QualityHub validate against the CDO fix.</p>
+              <p>The thread asks whether to run FORGE validate against the CDO fix.</p>
               <ul>
                 <li>Yes, run tests — or reply <code>yes</code> — starts the QA validation flow again on that merge request, in the same thread.</li>
                 <li>No thanks — or reply <code>no</code> — leaves the draft for review.</li>
               </ul>
+            </li>
+          </ol>
+        </article>
+        <article class="card">
+          <h3>Develop first, then test</h3>
+          <p>Post <code>qualityhub develop &lt;ticket&gt;</code>. The change and the merge request come before the first test. Three developments can be open at once. A failure joins the validate flow at the bug.</p>
+          <ol class="flow">
+            <li>
+              <h3><span>1</span>Plan the change</h3>
+              <p>The thread shows what the ticket asks for. Approve, Change, or Skip. Change asks for the details in the thread.</p>
+            </li>
+            <li>
+              <h3><span>2</span>Draft the change</h3>
+              <p>Nothing is pushed. Approve opens the merge request. Skip leaves it with you.</p>
+            </li>
+            <li>
+              <h3><span>3</span>Test the merge request</h3>
+              <p>Yes, run tests starts FORGE validate on that draft, in the same thread. No thanks leaves the draft for review.</p>
+            </li>
+            <li>
+              <h3><span>4</span>A failure continues the first flow</h3>
+              <p>Create bug, then the CDO fix, then validate that fix again. <code>Stop AI_CDO</code> stops the development or the fix.</p>
+            </li>
+          </ol>
+        </article>
+        <article class="card">
+          <h3>From a specification</h3>
+          <p>Post <code>qualityhub specify SPEC-12</code>. The demo records are SPEC-12, SPEC-18, SPEC-24, and SPEC-31, each tied to a shop ticket and a draft pull request. The platform orchestrates the engineering agents. A failure joins the validate flow at the bug, and the loop runs again.</p>
+          <ol class="flow">
+            <li>
+              <h3><span>1</span>PRD</h3>
+              <p>The PRD agent turns the specification into a PRD. Approve, Change, or Skip.</p>
+            </li>
+            <li>
+              <h3><span>2</span>Tickets</h3>
+              <p>The ticket agent writes the tickets from that PRD. Approve sends them to the code agent.</p>
+            </li>
+            <li>
+              <h3><span>3</span>Code and a pull request</h3>
+              <p>The code agent opens a local draft. Nothing is pushed. Approve offers QA.</p>
+            </li>
+            <li>
+              <h3><span>4</span>QA, then a fix</h3>
+              <p>Yes, run tests starts FORGE validate on that draft. A bug is fixed and validate runs again. <code>Stop AI_CDO</code> stops the specification or the fix.</p>
             </li>
           </ol>
         </article>
@@ -380,7 +491,7 @@
     <section id="cdo">
       <p class="kicker">One agentic platform · separate workflow · live</p>
       <h2>CDO, the QA assistant on the ticket</h2>
-      <p class="sub">This is already how a ticket is handled. One ticket gets one coordinator and two plain test runners. The CDO agent thinks and decides. Frontend QA and Backend QA only run checks and return a result. A pass or fail always comes from a real test. It uses the same bot in <code>#quality_hub</code> and does not open the QualityHub form. Scenarios are saved per application with auto-healing.</p>
+      <p class="sub">This is already how a ticket is handled. One ticket gets one coordinator and two plain test runners. The CDO agent thinks and decides. Frontend QA and Backend QA only run checks and return a result. A pass or fail always comes from a real test. It uses the same bot in <code>#quality_hub</code> and does not open the FORGE form. Scenarios are saved per application with auto-healing.</p>
       <h2>Architecture and stack — CDO</h2>
       <p class="sub">Nine steps on every ticket. The same suite runs at three moments — local, the staging web app, and staging after deploy. Only the target and where the evidence lands change. Blue steps wait for your reply. Step 7 applies where the app has a per-MR preview; otherwise the flow goes local, then staging. The merge request is a manual step: it is created only when you reply <code>ok</code> in Slack after local validation. Any other reply restarts the fix from that message. Scenarios are saved under that application's folder.</p>
       <div class="arch" aria-label="CDO ticket flow from understand and propose through local, staging web app and staging checks, then saved as a scenario under the application">
@@ -736,7 +847,7 @@
       </div>
       <div class="card" style="margin-top:12px; overflow:auto">
         <h3>Live page and cancel</h3>
-        <p>The live page is served by QualityHub. The final report is kept with the CI job and linked from Slack. The Slack card shows a short Planned line (“Planned N scenarios · X automated tests · Y AI-written”), progress, the final counts and the real job duration.</p>
+        <p>The live page is served by FORGE. The final report is kept with the CI job and linked from Slack. The Slack card shows a short Planned line (“Planned N scenarios · X automated tests · Y AI-written”), progress, the final counts and the real job duration.</p>
         <table>
           <thead>
             <tr><th>Row status</th><th>When</th></tr>
@@ -792,6 +903,17 @@
             <li>Approve, Change and Skip in the thread. A reply of <code>yes</code> or <code>no</code> works too</li>
           </ul>
         </article>
+        <article class="card">
+          <p class="kicker">In training</p>
+          <h3>From a specification</h3>
+          <ul>
+            <li><code>qualityhub specify</code> starts the engineering loop</li>
+            <li>PRD agent, then ticket agent, then code agent</li>
+            <li>A local draft pull request after Approve on each step</li>
+            <li>Yes, run tests starts QA on that change</li>
+            <li>A bug is fixed and the loop runs again</li>
+          </ul>
+        </article>
       </div>
     </section>
 
@@ -820,14 +942,14 @@
 
     <section id="blockers">
       <h2>Blockers</h2>
-      <p class="sub">These need someone outside the build work. The full list for running QualityHub as a team service is in the next section.</p>
+      <p class="sub">These need someone outside the build work. The full list for running FORGE as a team service is in the next section.</p>
       <div class="card" style="overflow:auto">
         <table>
           <thead>
             <tr><th>Blocker</th><th>What it blocks</th><th>Who acts</th></tr>
           </thead>
           <tbody>
-            <tr><td>Hosting and an internal URL behind company SSO</td><td>The live page, report and the report link in Jira open only on one laptop. QualityHub stops when that laptop is off.</td><td>SRE</td></tr>
+            <tr><td>Hosting and an internal URL behind company SSO</td><td>The live page, report and the report link in Jira open only on one laptop. FORGE stops when that laptop is off.</td><td>SRE</td></tr>
             <tr><td>Slack app setup: Socket Mode, Interactivity, bot scopes</td><td>Real Slack buttons and the run form as a Slack modal, including the CDO decision buttons.</td><td>Slack app owner, Slack admin</td></tr>
             <tr><td>Jira bot account</td><td>Bugs are filed under one engineer's name.</td><td>Jira admin</td></tr>
             <tr><td>Device farm phones, one Android and one iOS</td><td>Mobile tests need a phone plugged into one laptop, and iOS cannot start.</td><td>Mobile team</td></tr>
@@ -839,22 +961,22 @@
 
     <section id="slack-driven">
       <h2>What it needs to be fully Slack-driven</h2>
-      <p class="sub">Today QualityHub reads the channel every 5 seconds, and its buttons are links to a page served from one laptop. To make every step a click in Slack, open to the whole team, it needs the items below. Socket Mode support is already built and tested locally. It waits for the Slack app setup.</p>
+      <p class="sub">Today FORGE reads the channel every 5 seconds, and its buttons are links to a page served from one laptop. To make every step a click in Slack, open to the whole team, it needs the items below. Socket Mode support is already built and tested locally. It waits for the Slack app setup.</p>
       <div class="card" style="overflow:auto">
         <table>
           <thead>
             <tr><th>Need</th><th>What it unlocks</th><th>Who acts</th></tr>
           </thead>
           <tbody>
-            <tr><td>Socket Mode on for the QualityHub Slack app, with an app-level token and the <code>connections:write</code> scope</td><td>Slack sends button clicks and form submits over an outbound websocket. No public URL or webhook to expose.</td><td>Slack app owner</td></tr>
+            <tr><td>Socket Mode on for the FORGE Slack app, with an app-level token and the <code>connections:write</code> scope</td><td>Slack sends button clicks and form submits over an outbound websocket. No public URL or webhook to expose.</td><td>Slack app owner</td></tr>
             <tr><td>Interactivity on for the same app</td><td>Run form as a Slack modal. Run tests, Cancel, Follow and Run anyway as real buttons. CDO Create Jira bug and Fix it buttons. The card shows who clicked.</td><td>Slack app owner</td></tr>
             <tr><td>Bot token scopes: <code>chat:write</code>, <code>channels:history</code>, <code>groups:history</code>, <code>channels:read</code>, <code>groups:read</code>, <code>users:read</code>, <code>users:read.email</code>, <code>reactions:write</code>, <code>files:write</code></td><td>Post and update the run card in the thread, read requests, react, show who started or cancelled, match Jira people to Slack, and attach screenshots.</td><td>Slack admin</td></tr>
-            <tr><td>App reinstalled and invited to the QualityHub channel</td><td>The new token carries the approved scopes, and the bot can read and post there.</td><td>Slack app owner</td></tr>
-            <tr><td>Hosting for the QualityHub service: one small Python process, outbound only to Slack and GitHub</td><td>Runs without a laptop, stays on, and restarts on its own.</td><td>SRE, with us</td></tr>
+            <tr><td>App reinstalled and invited to the FORGE channel</td><td>The new token carries the approved scopes, and the bot can read and post there.</td><td>Slack app owner</td></tr>
+            <tr><td>Hosting for the FORGE service: one small Python process, outbound only to Slack and GitHub</td><td>Runs without a laptop, stays on, and restarts on its own.</td><td>SRE, with us</td></tr>
             <tr><td>Internal URL behind company SSO for the live run page <code>/r/QH-id</code> and the report</td><td>Teammates open live progress and the final report from the Slack link. Today both are on one laptop, so only that machine can open them.</td><td>SRE</td></tr>
             <tr><td>Report storage: an S3 bucket, about 2 MB per run, kept 7 days, plus the small run database</td><td>Reports, screenshots, videos and traces survive restarts, and Slack links open them for 7 days after the run.</td><td>SRE</td></tr>
             <tr><td>Secret store for the Slack bot token, Slack app-level token, git token and link-signing secret</td><td>No secrets in a local env file. Signed Cancel and Close links keep working after a move.</td><td>SRE</td></tr>
-            <tr><td>Jira bot account and API token, allowed to create bugs and links in each team's project (for example QH)</td><td>QualityHub files the bug as the bot, not as a person. Today the proof of concept uses one engineer's own token, so every bug shows that engineer as reporter.</td><td>Jira admin</td></tr>
+            <tr><td>Jira bot account and API token, allowed to create bugs and links in each team's project (for example QH)</td><td>FORGE files the bug as the bot, not as a person. Today the proof of concept uses one engineer's own token, so every bug shows that engineer as reporter.</td><td>Jira admin</td></tr>
             <tr><td>GitHub project access for the canary project only</td><td>Start and read CI pipelines from the hosted service.</td><td>Project maintainer</td></tr>
             <tr><td>Two dedicated devices in the device farm for native mobile: one Android, one iOS</td><td>All mobile tests run on these two devices, instead of a phone plugged into one laptop.</td><td>Mobile team</td></tr>
           </tbody>
@@ -866,13 +988,13 @@
       <h2>Engineering decisions</h2>
       <div class="card">
         <ul>
-          <li>One agentic platform, two workflows: QualityHub starts a test; CDO assists on the ticket.</li>
+          <li>One agentic platform, two workflows: FORGE starts a test; CDO assists on the ticket.</li>
           <li>One platform, two entry points: the form for canary tests, validate for a ticket or merge request.</li>
           <li>A failure is classified as a product bug or a test bug, with evidence. A row that did not finish says why.</li>
           <li>A run where AI rows were planned and none passed is Not validated, and is never shown as green.</li>
           <li>Validate posts one result note on the merge request when the run ends, and does not comment while testing.</li>
           <li>Only the person who asked can cancel, through a private button.</li>
-          <li>Traces only for failed tests. The live page is served by QualityHub. The final report is kept with the CI job.</li>
+          <li>Traces only for failed tests. The live page is served by FORGE. The final report is kept with the CI job.</li>
           <li>Humans stay in the loop: AI proposes, automation executes, people own the verdict rules and the budget.</li>
         </ul>
       </div>
@@ -880,7 +1002,7 @@
   </main>
 
   <footer class="wrap foot">
-    <p>© 2026 Pournima Tele · QualityHub portfolio project.</p>
+    <p>© 2026 Pournima Tele · FORGE portfolio project.</p>
     <nav>
       <a href="https://qapournima.github.io/QAPournima/">CV</a>
       ·
@@ -892,7 +1014,7 @@
   <script>
     var copy = [
       { label: "Ad-hoc or validate", title: "Start from Slack", body: "Pick tests by keyword or feature, or post qualityhub validate with a ticket or merge request link. Duplicates become a Following card. Only the requester can cancel." },
-      { label: "Shared runner", title: "One queue, CI", body: "One run at a time. Queued requests wait. The plan job writes the plan. The run job executes the web checks and, in the AI flow, the generated tests. Native mobile runs on the laptop, because CI cannot see a USB phone." },
+      { label: "Shared runner", title: "QA and development", body: "Up to 3 QA sessions run at once. A fourth waits. Up to 3 developments can be open at once. The plan job writes the plan. The run job executes the web checks and, in the AI flow, the generated tests. Native mobile runs on the laptop, because CI cannot see a USB phone." },
       { label: "Progress", title: "Live page and Slack updates", body: "The page tails the CI job log test by test. The Slack thread is posted to as it queues, starts and finishes, with a live progress link." },
       { label: "Evidence", title: "Report, then Slack counts", body: "Request details, pass/fail/skip per area, skip reasons, videos and traces. Slack gets the finished counts and a link to the report, which is kept with the CI job." }
     ];

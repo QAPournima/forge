@@ -1,0 +1,10 @@
+# Demo catalog for the public shop check. Company scenario files stay off this repo.
+- id: amazon_shop
+  app: storefront
+  title: 'Public shop visit: open the store, find headphones, use the cart, leave before payment'
+  test: tests/test_amazon_shop_live.py
+  tags: [amazon, headphones, cart, shop]
+  code_paths: []
+  needs: []
+  smoke: false
+  confidence: low

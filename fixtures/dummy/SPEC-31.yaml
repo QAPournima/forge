@@ -1,0 +1,11 @@
+kind: specification
+key: SPEC-31
+title: Leave the shop before payment
+prd:
+  - A shopper can leave the amazon.com shop before payment.
+  - The cart is still there when they come back.
+  - No order is placed.
+tickets:
+  - key: ATL-77
+    summary: Leave the shop before payment
+pull_request: https://github.com/example/shop/pull/45

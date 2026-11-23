@@ -1,0 +1,11 @@
+kind: specification
+key: SPEC-24
+title: Headphones stay in the shop cart
+prd:
+  - Headphones added on the amazon.com shop stay in the cart.
+  - Leaving the product page does not empty the cart.
+  - No order is placed.
+tickets:
+  - key: LUM-318
+    summary: Headphones stay in the shop cart
+pull_request: https://github.com/example/shop/pull/44

@@ -1,0 +1,9 @@
+kind: ticket
+key: LUM-318
+url: https://jira.example.com/browse/LUM-318
+summary: Headphones stay in the shop cart
+description: >
+  Headphones added on amazon.com stay in the cart when the shopper leaves the product page.
+  No order is placed.
+tags: [amazon, headphones, cart, shop]
+pull_request: https://github.com/example/shop/pull/44

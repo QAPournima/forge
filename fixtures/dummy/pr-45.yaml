@@ -1,0 +1,11 @@
+kind: pull_request
+number: 45
+repo: example/shop
+key: ATL-77
+url: https://github.com/example/shop/pull/45
+title: Leave the shop before payment
+description: >
+  Leave the amazon.com shop before payment, with headphones still in the cart.
+tags: [amazon, headphones, cart, shop]
+files:
+  - tests/test_amazon_shop_live.py

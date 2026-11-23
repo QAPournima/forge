@@ -1,0 +1,11 @@
+kind: pull_request
+number: 44
+repo: example/shop
+key: LUM-318
+url: https://github.com/example/shop/pull/44
+title: Headphones stay in the shop cart
+description: >
+  Headphones added on the amazon.com shop remain in the cart.
+tags: [amazon, headphones, cart, shop]
+files:
+  - tests/test_amazon_shop_live.py

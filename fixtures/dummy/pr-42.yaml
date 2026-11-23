@@ -1,0 +1,12 @@
+kind: pull_request
+number: 42
+repo: example/shop
+key: NOR-1042
+url: https://github.com/example/shop/pull/42
+title: Public shop visit on amazon.com
+description: >
+  Cover the amazon.com shop, including headphones and the cart. No order is placed.
+tags: [amazon, headphones, cart, shop]
+files:
+  - tests/test_amazon_shop_live.py
+  - src/frontend_test/scenarios/amazon_shop.py

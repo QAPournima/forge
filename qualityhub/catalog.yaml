@@ -1,0 +1,127 @@
+# Team -> application -> functional area -> test sources per platform.
+# A source runs only when it has a `runner`; every other area shows "Not configured yet".
+#
+# Sources:
+#   canary  = Frontend_Test (pytest + Playwright)
+#   cypress = hydra apps/aw-testing (Cucumber, TAGS=<select>)
+#   mobile  = mobile-automation-py (Behave, --tags <select>, iOS/Android devices)
+
+# The same request inside this window is offered the existing run first.
+duplicate_window_minutes: 60
+
+# Fixed coverage = one full run; Targeted = an MR or a ticket.
+# Only `runner: local` ones can run.
+test_types:
+  full-messaging: {name: Full non-regression, runner: local}
+  full-regression: {name: Full regression}
+  full-complete-app: {name: Complete app}
+  mr: {name: MR, group: Targeted}
+  ticket: {name: Ticket, group: Targeted}
+
+teams:
+  messaging:
+    name: Northwind
+    applications:
+      storefront:
+        messaging:
+          name: Public shop
+          web:
+            - {source: canary, select: "tests/test_amazon_shop_live.py", runner: local}
+            - {source: cypress, select: "@messaging or @whatsapp"}
+          mobile:
+            - {source: mobile, select: "@messaging", runner: phone}
+        conversations:
+          name: Inbox and conversations
+          web: [{source: cypress, select: "@inbox"}]
+          mobile: [{source: mobile, select: "@conversations", runner: phone}]
+      overview:
+        whatsapp-templates:
+          name: WhatsApp templates
+          web: [{source: canary, select: "tests/overview/*_live.py"}]
+        messaging-settings:
+          name: Messaging settings
+      settings-hub:
+        templates:
+          name: Templates
+      amazon:
+        amazon:
+          name: Amazon
+      google:
+        google:
+          name: Google
+      apple:
+        apple:
+          name: Apple
+      netflix:
+        netflix:
+          name: Netflix
+
+  calls-routing:
+    name: Harbor
+    applications:
+      storefront:
+        calls:
+          name: Calls (basic, transfer, IVR, voicemail, conference)
+          web: [{source: cypress, select: "@call"}]
+          mobile: [{source: mobile, select: "@calls or @incall or @callEnded or @transferCall", runner: phone}]
+        power-dialer:
+          name: Power Dialer
+          web: [{source: cypress, select: "@powerdialer"}]
+        after-call-work:
+          name: After-call work
+          web: [{source: cypress, select: "@after-call-work"}]
+        local-presence:
+          name: Local presence
+          mobile: [{source: mobile, select: "@local_presence", runner: phone}]
+      overview:
+        call-routing:
+          name: Call routing and IVR
+        call-settings:
+          name: Call settings
+
+  numbers:
+    name: Lumen
+    applications:
+      overview:
+        number-create:
+          name: Create a number
+        number-on-user:
+          name: Add or remove a number on a user profile
+
+  numbers-aima:
+    name: Atlas
+    applications:
+      storefront:
+        aima:
+          name: AIMA
+          mobile: [{source: mobile, select: "@aima", runner: phone}]
+
+  overview-users:
+    name: Pioneer
+    applications:
+      overview:
+        user-create:
+          name: Create a user
+        user-numbers:
+          name: Add or remove a number on a user profile
+
+  conversation-intelligence:
+    name: Cobalt
+    applications:
+      storefront:
+        conversation-intelligence:
+          name: Cobalt notes
+
+  overview-analytics:
+    name: Nimbus
+    applications:
+      overview:
+        analytics:
+          name: Analytics
+
+  aiva:
+    name: Quartz
+    applications:
+      storefront:
+        aiva:
+          name: Quartz

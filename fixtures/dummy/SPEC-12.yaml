@@ -1,0 +1,11 @@
+kind: specification
+key: SPEC-12
+title: Public shop visit on amazon.com
+prd:
+  - Shoppers open the amazon.com shop and browse.
+  - Headphones can be added to the cart.
+  - No order is placed.
+tickets:
+  - key: NOR-1042
+    summary: Public shop visit on amazon.com
+pull_request: https://github.com/example/shop/pull/42

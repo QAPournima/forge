@@ -1,0 +1,8 @@
+kind: ticket
+key: NOR-1042
+url: https://jira.example.com/browse/NOR-1042
+summary: Public shop visit on amazon.com
+description: >
+  Exercise the amazon.com shop. Cover headphones and the cart. No order is placed.
+tags: [amazon, headphones, cart, shop]
+pull_request: https://github.com/example/shop/pull/42

@@ -1,0 +1,9 @@
+kind: ticket
+key: HAR-220
+url: https://jira.example.com/browse/HAR-220
+summary: Cart total stays visible on the shop
+description: >
+  On the amazon.com shop, the cart total stays on screen while headphones are in the cart.
+  No order is placed.
+tags: [amazon, headphones, cart, shop]
+pull_request: https://github.com/example/shop/pull/43

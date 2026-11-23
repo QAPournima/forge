@@ -1,0 +1,7 @@
+kind: ticket
+key: NOR-1004
+url: https://jira.example.com/browse/NOR-1004
+summary: Found a likely product bug on QH-1011
+description: >
+  Filed from QH-1011. NOR-1042
+tags: [bug]

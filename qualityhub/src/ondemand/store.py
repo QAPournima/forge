@@ -1,0 +1,891 @@
+"""SQLite is the source of truth for this proof of concept."""
+
+import json
+import sqlite3
+import threading
+from dataclasses import dataclass
+from datetime import datetime, timezone
+
+from ondemand.catalog import APPLICATIONS, load_catalog
+from ondemand.mobile_gate import JobPlan
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def parent_status(statuses: list[str]) -> str | None:
+    if any(status in ("queued", "running") for status in statuses):
+        return None
+    if statuses and all(status == "passed" for status in statuses):
+        return "passed"
+    if "failed" in statuses and "passed" in statuses:
+        return "partially_passed"
+    if "failed" in statuses:
+        return "failed"
+    if "passed" in statuses:
+        return "partially_passed"
+    if statuses and all(status == "skipped" for status in statuses):
+        return "skipped"
+    if "cancelled" in statuses:
+        return "cancelled"
+    return "failed"
+
+
+@dataclass
+class Request:
+    id: int
+    public_id: str
+    requester: str
+    status: str
+    team: str
+    application: str
+    platforms: tuple
+    areas: tuple
+    environment: str
+    test_type: str
+    slack_channel: str
+    form_message_ts: str
+    permalink: str | None
+    started_at: str | None = None
+    finished_at: str | None = None
+    thread_ts: str | None = None
+    tests: tuple = ()
+    plan_job_id: int | None = None
+    plan_note: str | None = None
+    plan_ticket: str | None = None
+    plan_scenarios: int | None = None
+    not_run: tuple = ()
+    ai_rows: tuple = ()  # the planned rows an AI-written test covers in this run: {id, title, priority}
+    ai_part: int | None = None  # 1 or 2 when a long plan is split into two runs
+    auto_mode: str | None = None  # "1" runs the loop without approval; "retest" is the one automatic retest
+
+    @property
+    def reply_ts(self) -> str:
+        return self.thread_ts or self.form_message_ts
+
+
+@dataclass
+class Job:
+    id: int
+    request_id: int
+    platform: str
+    suite_id: str
+    pool: str
+    status: str
+    pipeline_id: int | None
+    pipeline_url: str | None
+    retry_count: int
+    failure_reason: str | None
+    created_at: str | None = None
+    result_json: str | None = None
+    report_url: str | None = None
+    cancel_requested_at: str | None = None
+
+
+class Store:
+    def __init__(self, path):
+        self.conn = sqlite3.connect(str(path), check_same_thread=False)
+        self.conn.row_factory = sqlite3.Row
+        self._lock = threading.Lock()
+        self._init()
+
+    def _init(self) -> None:
+        self.conn.executescript("""
+            CREATE TABLE IF NOT EXISTS requests (
+                id INTEGER PRIMARY KEY,
+                public_id TEXT UNIQUE NOT NULL,
+                requester TEXT NOT NULL,
+                status TEXT NOT NULL,
+                team TEXT NOT NULL,
+                application TEXT NOT NULL,
+                platforms TEXT NOT NULL,
+                areas TEXT NOT NULL,
+                environment TEXT NOT NULL,
+                test_type TEXT NOT NULL,
+                slack_channel TEXT NOT NULL,
+                form_message_ts TEXT NOT NULL,
+                permalink TEXT,
+                started_at TEXT,
+                finished_at TEXT,
+                created_at TEXT NOT NULL
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS requests_form
+                ON requests(slack_channel, form_message_ts);
+            CREATE TABLE IF NOT EXISTS forms (
+                slack_channel TEXT NOT NULL,
+                message_ts TEXT NOT NULL,
+                requester TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (slack_channel, message_ts)
+            );
+            CREATE TABLE IF NOT EXISTS watch_cursor (
+                slack_channel TEXT PRIMARY KEY,
+                last_seen TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS followers (
+                request_id INTEGER NOT NULL,
+                user_id TEXT NOT NULL,
+                PRIMARY KEY (request_id, user_id)
+            );
+            CREATE TABLE IF NOT EXISTS plans (
+                id INTEGER PRIMARY KEY,
+                slack_channel TEXT NOT NULL,
+                message_ts TEXT NOT NULL,
+                requester TEXT NOT NULL,
+                text TEXT NOT NULL,
+                pipeline_id INTEGER NOT NULL,
+                status TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS validate_forms (
+                slack_channel TEXT NOT NULL,
+                message_ts TEXT NOT NULL,
+                requester TEXT NOT NULL,
+                source_ts TEXT NOT NULL,
+                source_text TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (slack_channel, message_ts)
+            );
+            CREATE TABLE IF NOT EXISTS specifications (
+                id INTEGER PRIMARY KEY,
+                requester TEXT NOT NULL,
+                slack_channel TEXT NOT NULL,
+                thread_ts TEXT NOT NULL,
+                brief TEXT NOT NULL,
+                mr_url TEXT,
+                status TEXT NOT NULL,
+                seen_ts TEXT,
+                review_ts TEXT,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS developments (
+                id INTEGER PRIMARY KEY,
+                requester TEXT NOT NULL,
+                slack_channel TEXT NOT NULL,
+                thread_ts TEXT NOT NULL,
+                ticket TEXT NOT NULL,
+                summary TEXT NOT NULL,
+                mr_url TEXT,
+                status TEXT NOT NULL,
+                seen_ts TEXT,
+                review_ts TEXT,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS bugs (
+                id INTEGER PRIMARY KEY,
+                request_id INTEGER NOT NULL,
+                requester TEXT NOT NULL,
+                bug_key TEXT,
+                status TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS jobs (
+                id INTEGER PRIMARY KEY,
+                request_id INTEGER NOT NULL,
+                platform TEXT NOT NULL,
+                suite_id TEXT NOT NULL,
+                pool TEXT NOT NULL,
+                status TEXT NOT NULL,
+                pipeline_id INTEGER,
+                pipeline_url TEXT,
+                retry_count INTEGER NOT NULL DEFAULT 0,
+                failure_reason TEXT,
+                created_at TEXT NOT NULL,
+                started_at TEXT,
+                finished_at TEXT
+            );
+        """)
+        columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(jobs)")}
+        for column in ("result_json", "report_url", "cancel_requested_at"):
+            if column not in columns:
+                self.conn.execute(f"ALTER TABLE jobs ADD COLUMN {column} TEXT")
+        columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(requests)")}
+        for column in ("thread_ts", "tests", "plan_job_id", "plan_note", "plan_ticket", "plan_scenarios", "not_run",
+                       "ai_rows", "ai_part", "auto_mode"):
+            if column not in columns:
+                self.conn.execute(f"ALTER TABLE requests ADD COLUMN {column} TEXT")
+        if "card_ts" not in {row["name"] for row in self.conn.execute("PRAGMA table_info(plans)")}:
+            self.conn.execute("ALTER TABLE plans ADD COLUMN card_ts TEXT")
+        if "closed_at" not in {row["name"] for row in self.conn.execute("PRAGMA table_info(forms)")}:
+            self.conn.execute("ALTER TABLE forms ADD COLUMN closed_at TEXT")
+        bug_columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(bugs)")}
+        for column in ("details", "seen_ts", "review_ts"):
+            if column not in bug_columns:
+                self.conn.execute(f"ALTER TABLE bugs ADD COLUMN {column} TEXT")
+        spec_columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(specifications)")}
+        if "auto_mode" not in spec_columns:
+            self.conn.execute("ALTER TABLE specifications ADD COLUMN auto_mode TEXT")
+        self.conn.commit()
+
+    def by_form(self, channel: str, message_ts: str) -> Request | None:
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT * FROM requests WHERE slack_channel = ? AND form_message_ts = ?",
+                (channel, message_ts),
+            ).fetchone()
+        return self._request(row) if row else None
+
+    def by_run(self, run_id: int) -> Request | None:
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT r.* FROM requests r JOIN jobs j ON j.request_id = r.id WHERE j.pipeline_id = ?",
+                (run_id,),
+            ).fetchone()
+        return self._request(row) if row else None
+
+    def get(self, request_id: int) -> Request:
+        with self._lock:
+            row = self.conn.execute("SELECT * FROM requests WHERE id = ?", (request_id,)).fetchone()
+        return self._request(row)
+
+    def get_public(self, public_id: str) -> Request | None:
+        with self._lock:
+            row = self.conn.execute("SELECT * FROM requests WHERE public_id = ?", (public_id,)).fetchone()
+        return self._request(row) if row else None
+
+    def latest_matching(self, suite, since: str, platforms: list[str] | None = None,
+                        application: str | None = None) -> Request | None:
+        """The newest same-suite request that is queued, running, or finished after `since`.
+
+        `platforms` is the list about to be stored. The canary suite's own platform is only the
+        fallback for a caller that has not chosen yet.
+        """
+        chosen = [suite.platform] if platforms is None else list(platforms)
+        app_id = application if application in APPLICATIONS else suite.application_id
+        with self._lock:
+            row = self.conn.execute(
+                """SELECT * FROM requests
+                   WHERE team = ? AND application = ? AND platforms = ? AND environment = ? AND test_type = ?
+                     AND status != 'cancelled'
+                     AND (status IN ('queued', 'running') OR finished_at >= ?)
+                   ORDER BY id DESC LIMIT 1""",
+                (suite.team_id, app_id, json.dumps(chosen),
+                 suite.environment, suite.test_type, since),
+            ).fetchone()
+        return self._request(row) if row else None
+
+    def add_validate_form(self, channel: str, message_ts: str, requester: str, source_ts: str, source_text: str) -> None:
+        with self._lock:
+            self.conn.execute(
+                "INSERT OR REPLACE INTO validate_forms (slack_channel, message_ts, requester, source_ts, source_text, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (channel, message_ts, requester, source_ts, source_text, _now()),
+            )
+            self.conn.commit()
+
+    def drop_validate_form(self, channel: str, message_ts: str) -> None:
+        with self._lock:
+            self.conn.execute(
+                "DELETE FROM validate_forms WHERE slack_channel = ? AND message_ts = ?",
+                (channel, message_ts),
+            )
+            self.conn.commit()
+
+    def validate_form(self, channel: str, message_ts: str) -> dict | None:
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT * FROM validate_forms WHERE slack_channel = ? AND message_ts = ?",
+                (channel, message_ts),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def add_form(self, channel: str, message_ts: str, requester: str) -> None:
+        with self._lock:
+            self.conn.execute("INSERT OR REPLACE INTO forms (slack_channel, message_ts, requester, created_at) "
+                              "VALUES (?, ?, ?, ?)", (channel, message_ts, requester, _now()))
+            self.conn.commit()
+
+    def form_requester(self, channel: str, message_ts: str) -> str | None:
+        with self._lock:
+            row = self.conn.execute("SELECT requester FROM forms WHERE slack_channel = ? AND message_ts = ?",
+                                    (channel, message_ts)).fetchone()
+        return row["requester"] if row else None
+
+    def close_form(self, channel: str, message_ts: str) -> Request | None:
+        """Closes the form unless a request already started from it; returns that request instead."""
+        with self._lock:
+            started = self.conn.execute("SELECT * FROM requests WHERE slack_channel = ? AND form_message_ts = ?",
+                                        (channel, message_ts)).fetchone()
+            if started:
+                return self._request(started)
+            # Forms posted without a requester have no row yet.
+            self.conn.execute("INSERT INTO forms (slack_channel, message_ts, requester, created_at, closed_at) "
+                              "VALUES (?, ?, '', ?, ?) ON CONFLICT DO UPDATE SET closed_at = "
+                              "COALESCE(closed_at, excluded.closed_at)",
+                              (channel, message_ts, _now(), _now()))
+            self.conn.commit()
+        return None
+
+    def form_closed(self, channel: str, message_ts: str) -> bool:
+        with self._lock:
+            return self._closed(channel, message_ts)
+
+    def _closed(self, channel: str, message_ts: str) -> bool:
+        row = self.conn.execute("SELECT closed_at FROM forms WHERE slack_channel = ? AND message_ts = ?",
+                                (channel, message_ts)).fetchone()
+        return bool(row and row["closed_at"])
+
+    def watch_cursor(self, channel: str) -> str | None:
+        with self._lock:
+            row = self.conn.execute("SELECT last_seen FROM watch_cursor WHERE slack_channel = ?",
+                                    (channel,)).fetchone()
+        return row["last_seen"] if row else None
+
+    def set_watch_cursor(self, channel: str, last_seen: str) -> None:
+        with self._lock:
+            self.conn.execute("INSERT OR REPLACE INTO watch_cursor VALUES (?, ?)", (channel, last_seen))
+            self.conn.commit()
+
+    def add_plan(self, channel: str, message_ts: str, requester: str, text: str, pipeline_id: int) -> int:
+        with self._lock:
+            cursor = self.conn.execute("INSERT INTO plans (slack_channel, message_ts, requester, text, pipeline_id,"
+                                       " status, created_at) VALUES (?, ?, ?, ?, ?, 'planning', ?)",
+                                       (channel, message_ts, requester, text, pipeline_id, _now()))
+            self.conn.commit()
+            return cursor.lastrowid
+
+    def set_plan_card(self, plan_id: int, ts: str) -> None:
+        with self._lock:
+            self.conn.execute("UPDATE plans SET card_ts = ? WHERE id = ?", (ts, plan_id))
+            self.conn.commit()
+
+    def plans_since(self, requester: str, since: str) -> int:
+        with self._lock:
+            return self.conn.execute("SELECT COUNT(*) FROM plans WHERE requester = ? AND created_at >= ?",
+                                     (requester, since)).fetchone()[0]
+
+    def planning(self) -> list[dict]:
+        with self._lock:
+            return [dict(row) for row in self.conn.execute("SELECT * FROM plans WHERE status = 'planning'")]
+
+    def add_bug(self, request_id: int, requester: str) -> dict:
+        with self._lock:
+            existing = self.conn.execute("SELECT * FROM bugs WHERE request_id = ?", (request_id,)).fetchone()
+            if existing:
+                return dict(existing)
+            cursor = self.conn.execute(
+                "INSERT INTO bugs (request_id, requester, status, created_at) VALUES (?, ?, 'offered', ?)",
+                (request_id, requester, _now()),
+            )
+            self.conn.commit()
+            row = self.conn.execute("SELECT * FROM bugs WHERE id = ?", (cursor.lastrowid,)).fetchone()
+        return dict(row)
+
+    def bug(self, request_id: int) -> dict | None:
+        with self._lock:
+            row = self.conn.execute("SELECT * FROM bugs WHERE request_id = ?", (request_id,)).fetchone()
+        return dict(row) if row else None
+
+    def set_bug(self, bug_id: int, status: str, bug_key: str | None = None) -> None:
+        with self._lock:
+            if bug_key is None:
+                self.conn.execute("UPDATE bugs SET status = ? WHERE id = ?", (status, bug_id))
+            else:
+                self.conn.execute("UPDATE bugs SET status = ?, bug_key = ? WHERE id = ?", (status, bug_key, bug_id))
+            self.conn.commit()
+
+    def update_bug(self, bug_id: int, **fields) -> None:
+        allowed = {"status", "bug_key", "details", "seen_ts", "review_ts"}
+        pairs = [(key, value) for key, value in fields.items() if key in allowed]
+        if not pairs:
+            return
+        sql = ", ".join(f"{key} = ?" for key, _value in pairs)
+        with self._lock:
+            self.conn.execute(f"UPDATE bugs SET {sql} WHERE id = ?", [value for _key, value in pairs] + [bug_id])
+            self.conn.commit()
+
+    def bugs_awaiting_review(self) -> list[dict]:
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT * FROM bugs WHERE status IN ('review_findings', 'review_fix', 'review_mr', "
+                "'note_findings', 'note_fix', 'note_mr', 'offer_validate') ORDER BY id",
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def open_fix(self, requester: str) -> dict | None:
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT * FROM bugs WHERE requester = ? AND status IN "
+                "('fixing', 'review_findings', 'review_fix', 'review_mr', "
+                "'note_findings', 'note_fix', 'note_mr', 'offer_validate') ORDER BY id DESC LIMIT 1",
+                (requester,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def add_development(self, requester: str, channel: str, thread_ts: str, ticket: str, summary: str,
+                         limit: int | None = None, open_statuses: tuple[str, ...] = ()) -> dict | None:
+        with self._lock:
+            if limit is not None:
+                marks = ",".join("?" * len(open_statuses))
+                open_count = self.conn.execute(
+                    f"SELECT COUNT(*) AS n FROM developments WHERE status IN ({marks})",
+                    open_statuses,
+                ).fetchone()["n"]
+                if open_count >= limit:
+                    return None
+            cursor = self.conn.execute(
+                "INSERT INTO developments (requester, slack_channel, thread_ts, ticket, summary, status, created_at) "
+                "VALUES (?, ?, ?, ?, ?, 'plan', ?)",
+                (requester, channel, thread_ts, ticket, summary, _now()),
+            )
+            self.conn.commit()
+            row = self.conn.execute("SELECT * FROM developments WHERE id = ?", (cursor.lastrowid,)).fetchone()
+        return dict(row)
+
+    def add_specification(self, requester: str, channel: str, thread_ts: str, brief: str,
+                           limit: int | None = None, open_statuses: tuple[str, ...] = (),
+                           status: str = "prd") -> dict | None:
+        with self._lock:
+            if limit is not None:
+                marks = ",".join("?" * len(open_statuses))
+                open_count = self.conn.execute(
+                    f"SELECT COUNT(*) AS n FROM specifications WHERE status IN ({marks})",
+                    open_statuses,
+                ).fetchone()["n"]
+                if open_count >= limit:
+                    return None
+            cursor = self.conn.execute(
+                "INSERT INTO specifications (requester, slack_channel, thread_ts, brief, status, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (requester, channel, thread_ts, brief, status, _now()),
+            )
+            self.conn.commit()
+            row = self.conn.execute("SELECT * FROM specifications WHERE id = ?", (cursor.lastrowid,)).fetchone()
+        return dict(row)
+
+    def specification(self, spec_id: int) -> dict | None:
+        with self._lock:
+            row = self.conn.execute("SELECT * FROM specifications WHERE id = ?", (spec_id,)).fetchone()
+        return dict(row) if row else None
+
+    def update_specification(self, spec_id: int, **fields) -> None:
+        allowed = {"status", "mr_url", "seen_ts", "review_ts", "auto_mode"}
+        pairs = [(key, value) for key, value in fields.items() if key in allowed]
+        if not pairs:
+            return
+        sql = ", ".join(f"{key} = ?" for key, _value in pairs)
+        with self._lock:
+            self.conn.execute(
+                f"UPDATE specifications SET {sql} WHERE id = ?",
+                [value for _key, value in pairs] + [spec_id],
+            )
+            self.conn.commit()
+
+    def specifications_awaiting(self) -> list[dict]:
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT * FROM specifications WHERE status IN "
+                "('prd', 'tickets', 'code', 'note_prd', 'note_tickets', 'note_code', 'offer_qa', 'auto') ORDER BY id",
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def open_specification(self, requester: str) -> dict | None:
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT * FROM specifications WHERE requester = ? AND status IN "
+                "('prd', 'tickets', 'code', 'note_prd', 'note_tickets', 'note_code', 'offer_qa', 'auto') "
+                "ORDER BY id DESC LIMIT 1",
+                (requester,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def specification_by_review(self, review_ts: str) -> dict | None:
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT * FROM specifications WHERE review_ts = ? ORDER BY id DESC LIMIT 1",
+                (review_ts,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def development(self, dev_id: int) -> dict | None:
+        with self._lock:
+            row = self.conn.execute("SELECT * FROM developments WHERE id = ?", (dev_id,)).fetchone()
+        return dict(row) if row else None
+
+    def update_development(self, dev_id: int, **fields) -> None:
+        allowed = {"status", "summary", "mr_url", "seen_ts", "review_ts"}
+        pairs = [(key, value) for key, value in fields.items() if key in allowed]
+        if not pairs:
+            return
+        sql = ", ".join(f"{key} = ?" for key, _value in pairs)
+        with self._lock:
+            self.conn.execute(
+                f"UPDATE developments SET {sql} WHERE id = ?",
+                [value for _key, value in pairs] + [dev_id],
+            )
+            self.conn.commit()
+
+    def developments_awaiting(self) -> list[dict]:
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT * FROM developments WHERE status IN "
+                "('plan', 'change', 'note_plan', 'note_change', 'offer_test') ORDER BY id",
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def open_development(self, requester: str) -> dict | None:
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT * FROM developments WHERE requester = ? AND status IN "
+                "('plan', 'change', 'note_plan', 'note_change', 'offer_test') ORDER BY id DESC LIMIT 1",
+                (requester,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def finish_plan(self, plan_id: int, status: str) -> None:
+        with self._lock:
+            self.conn.execute("UPDATE plans SET status = ? WHERE id = ?", (status, plan_id))
+            self.conn.commit()
+
+    def add_follower(self, request_id: int, user_id: str) -> None:
+        with self._lock:
+            self.conn.execute("INSERT OR IGNORE INTO followers (request_id, user_id) VALUES (?, ?)",
+                              (request_id, user_id))
+            self.conn.commit()
+
+    def followers(self, request_id: int) -> list[str]:
+        with self._lock:
+            rows = self.conn.execute("SELECT user_id FROM followers WHERE request_id = ? ORDER BY rowid",
+                                     (request_id,)).fetchall()
+        return [row["user_id"] for row in rows]
+
+    def job(self, job_id: int) -> Job | None:
+        with self._lock:
+            row = self.conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        return self._job(row) if row else None
+
+    def create(self, requester: str, channel: str, form_ts: str, permalink: str, suite, thread_ts: str | None = None,
+               tests: tuple = (), plan_job_id: int | None = None, plan_note: str | None = None,
+               plan_ticket: str | None = None, plan_scenarios: int | None = None,
+               not_run: tuple = (), ai_rows: tuple = (), ai_part: int | None = None,
+               jobs: tuple[JobPlan, ...] | None = None, application: str | None = None,
+               team: str | None = None, auto_mode: str | None = None) -> Request | None:
+        """None when the form was closed, checked under the same lock as close_form."""
+        with self._lock:
+            existing = self.conn.execute(
+                "SELECT * FROM requests WHERE slack_channel = ? AND form_message_ts = ?",
+                (channel, form_ts),
+            ).fetchone()
+            if existing:
+                return self._request(existing)
+            if self._closed(channel, form_ts):
+                return None
+            next_id = self.conn.execute("SELECT COALESCE(MAX(id), 1000) + 1 AS n FROM requests").fetchone()["n"]
+            public_id = f"QH-{next_id}"
+            now = _now()
+            app_id = application if application in APPLICATIONS else suite.application_id
+            team_id = team if team in load_catalog().get("teams", {}) else suite.team_id
+            try:
+                self.conn.execute(
+                    """INSERT INTO requests (
+                        id, public_id, requester, status, team, application, platforms, areas,
+                        environment, test_type, slack_channel, form_message_ts, permalink, created_at,
+                        thread_ts, tests, plan_job_id, plan_note, plan_ticket, plan_scenarios, not_run,
+                        ai_rows, ai_part, auto_mode
+                    ) VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        next_id, public_id, requester, team_id, app_id,
+                        json.dumps([job.platform for job in jobs] if jobs is not None else [suite.platform]),
+                        json.dumps([suite.area_id]),
+                        suite.environment, suite.test_type, channel, form_ts, permalink, now,
+                        thread_ts, json.dumps(list(tests)), str(plan_job_id) if plan_job_id else None, plan_note,
+                        plan_ticket, None if plan_scenarios is None else str(plan_scenarios), json.dumps(list(not_run)),
+                        json.dumps(list(ai_rows)), str(ai_part) if ai_part else None, auto_mode,
+                    ),
+                )
+                self._insert_jobs_locked(next_id, suite, jobs, now)
+                if jobs is not None:
+                    self._set_parent_locked(next_id, now)
+                self.conn.commit()
+            except sqlite3.IntegrityError:
+                self.conn.rollback()
+                row = self.conn.execute(
+                    "SELECT * FROM requests WHERE slack_channel = ? AND form_message_ts = ?",
+                    (channel, form_ts),
+                ).fetchone()
+                return self._request(row)
+            row = self.conn.execute("SELECT * FROM requests WHERE id = ?", (next_id,)).fetchone()
+        return self._request(row)
+
+    def part_one(self, thread_ts: str, plan_job_id: int) -> Request | None:
+        with self._lock:
+            row = self.conn.execute("SELECT * FROM requests WHERE thread_ts = ? AND plan_job_id = ? AND ai_part = '1'",
+                                    (thread_ts, str(plan_job_id))).fetchone()
+        return self._request(row) if row else None
+
+    def jobs(self, request_id: int) -> list[Job]:
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT * FROM jobs WHERE request_id = ? ORDER BY id", (request_id,)
+            ).fetchall()
+        return [self._job(row) for row in rows]
+
+    def jobs_for_public(self, public_id: str) -> list[Job]:
+        request = self.get_public(public_id)
+        if request is None:
+            return []
+        return self.jobs(request.id)
+
+    def queue_position(self, job_id: int, pool: str) -> int:
+        with self._lock:
+            ahead = self.conn.execute(
+                "SELECT COUNT(*) AS n FROM jobs WHERE pool = ? AND status = 'queued' AND id < ?",
+                (pool, job_id),
+            ).fetchone()["n"]
+        return ahead + 1
+
+    def claim_next(self, pool: str, limit: int) -> Job | None:
+        with self._lock:
+            self.conn.execute("BEGIN IMMEDIATE")
+            running = self.conn.execute(
+                "SELECT COUNT(*) AS n FROM jobs WHERE pool = ? AND status = 'running'",
+                (pool,),
+            ).fetchone()["n"]
+            if running >= limit:
+                self.conn.commit()
+                return None
+            row = self.conn.execute(
+                """SELECT jobs.id FROM jobs
+                   JOIN requests ON requests.id = jobs.request_id
+                   WHERE jobs.pool = ? AND jobs.status = 'queued'
+                     AND NOT (
+                       requests.ai_part = '2'
+                       AND EXISTS (
+                         SELECT 1 FROM requests earlier
+                         WHERE earlier.plan_job_id = requests.plan_job_id
+                           AND earlier.plan_job_id IS NOT NULL
+                           AND earlier.ai_part = '1'
+                           AND earlier.status IN ('queued', 'running')
+                       )
+                     )
+                   ORDER BY jobs.created_at, jobs.id LIMIT 1""",
+                (pool,),
+            ).fetchone()
+            if row is None:
+                self.conn.commit()
+                return None
+            now = _now()
+            updated = self.conn.execute(
+                "UPDATE jobs SET status = 'running', started_at = ? WHERE id = ? AND status = 'queued'",
+                (now, row["id"]),
+            )
+            self.conn.commit()
+            if updated.rowcount != 1:
+                return None
+            claimed = self.conn.execute("SELECT * FROM jobs WHERE id = ?", (row["id"],)).fetchone()
+        return self._job(claimed)
+
+    def attach_pipeline(self, job_id: int, pipeline_id: int, pipeline_url: str) -> None:
+        now = _now()
+        with self._lock:
+            self.conn.execute(
+                "UPDATE jobs SET pipeline_id = ?, pipeline_url = ? WHERE id = ?",
+                (pipeline_id, pipeline_url, job_id),
+            )
+            self.conn.execute(
+                """UPDATE requests
+                   SET status = 'running', started_at = COALESCE(started_at, ?)
+                   WHERE id = (SELECT request_id FROM jobs WHERE id = ?)""",
+                (now, job_id),
+            )
+            self.conn.commit()
+
+    def record_transient_failure(self, job_id: int, reason: str, limit: int) -> str:
+        """Requeue one job until `limit` transient failures, then fail it through the parent rollup.
+
+        A requeued job is queued, so the rollup leaves the parent as it is while any job is still
+        queued or running. It does not copy this job's queued status onto the request.
+        """
+        with self._lock:
+            current = self.conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            count = current["retry_count"] + 1
+            if count > limit:
+                self._fail_locked(job_id, reason, count)
+                outcome = "failed"
+            else:
+                self.conn.execute(
+                    "UPDATE jobs SET status = 'queued', retry_count = ?, failure_reason = ? WHERE id = ?",
+                    (count, reason, job_id),
+                )
+                self._set_parent_locked(current["request_id"], _now())
+                outcome = "queued"
+            self.conn.commit()
+        return outcome
+
+    def fail(self, job_id: int, reason: str) -> None:
+        with self._lock:
+            current = self.conn.execute(
+                "SELECT retry_count FROM jobs WHERE id = ?", (job_id,)
+            ).fetchone()
+            self._fail_locked(job_id, reason, current["retry_count"])
+            self.conn.execute(
+                "UPDATE jobs SET result_json = ? WHERE id = ?",
+                ('{"passed": 0, "scenarios": []}', job_id),
+            )
+            self.conn.commit()
+
+    def _fail_locked(self, job_id: int, reason: str, retry_count: int) -> None:
+        now = _now()
+        self.conn.execute(
+            """UPDATE jobs
+               SET status = 'failed', failure_reason = ?, retry_count = ?, finished_at = ?
+               WHERE id = ?""",
+            (reason, retry_count, now, job_id),
+        )
+        request_id = self.conn.execute(
+            "SELECT request_id FROM jobs WHERE id = ?", (job_id,)
+        ).fetchone()["request_id"]
+        self._set_parent_locked(request_id, now)
+
+    def _insert_jobs_locked(self, request_id: int, suite, jobs: tuple[JobPlan, ...] | None, now: str) -> None:
+        if jobs is None:
+            self.conn.execute(
+                """INSERT INTO jobs (
+                    request_id, platform, suite_id, pool, status, retry_count, created_at
+                ) VALUES (?, ?, ?, ?, 'queued', 0, ?)""",
+                (request_id, suite.platform, suite.area_id, suite.pool, now),
+            )
+            return
+        for job in jobs:
+            if job.status == "skipped":
+                self.conn.execute(
+                    """INSERT INTO jobs (
+                        request_id, platform, suite_id, pool, status, retry_count,
+                        failure_reason, created_at, finished_at
+                    ) VALUES (?, ?, ?, ?, 'skipped', 0, ?, ?, ?)""",
+                    (request_id, job.platform, suite.area_id, job.pool, job.reason, now, now),
+                )
+            else:
+                self.conn.execute(
+                    """INSERT INTO jobs (
+                        request_id, platform, suite_id, pool, status, retry_count, created_at
+                    ) VALUES (?, ?, ?, ?, ?, 0, ?)""",
+                    (request_id, job.platform, suite.area_id, job.pool, job.status, now),
+                )
+
+    def _set_parent_locked(self, request_id: int, now: str) -> None:
+        rows = self.conn.execute(
+            "SELECT status FROM jobs WHERE request_id = ?", (request_id,)
+        ).fetchall()
+        status = parent_status([row["status"] for row in rows])
+        if status is None:
+            return
+        self.conn.execute(
+            "UPDATE requests SET status = ?, finished_at = ? WHERE id = ?",
+            (status, now, request_id),
+        )
+
+    def queued_jobs(self, pool: str) -> list[Job]:
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT * FROM jobs WHERE pool = ? AND status = 'queued' ORDER BY created_at, id", (pool,)
+            ).fetchall()
+        return [self._job(row) for row in rows]
+
+    def requeue_unstarted(self) -> int:
+        """Jobs claimed but never started (service stopped in between) go back to the queue."""
+        with self._lock:
+            n = self.conn.execute(
+                "UPDATE jobs SET status = 'queued', started_at = NULL WHERE status = 'running' AND pipeline_id IS NULL"
+            ).rowcount
+            self.conn.commit()
+        return n
+
+    def running_with_pipeline(self) -> list[Job]:
+        with self._lock:
+            rows = self.conn.execute(
+                """SELECT * FROM jobs
+                   WHERE status = 'running' AND pipeline_id IS NOT NULL
+                   ORDER BY id"""
+            ).fetchall()
+        return [self._job(row) for row in rows]
+
+    def complete(self, job_id: int, status: str, result_json: str | None = None,
+                 report_url: str | None = None, reason: str | None = None) -> bool:
+        now = _now()
+        with self._lock:
+            updated = self.conn.execute(
+                """UPDATE jobs
+                   SET status = ?, finished_at = ?, result_json = ?, report_url = ?,
+                       failure_reason = COALESCE(?, failure_reason)
+                   WHERE id = ? AND status = 'running'""",
+                (status, now, result_json, report_url, reason, job_id),
+            )
+            if updated.rowcount != 1:
+                self.conn.commit()
+                return False
+            request_id = self.conn.execute(
+                "SELECT request_id FROM jobs WHERE id = ?", (job_id,)
+            ).fetchone()["request_id"]
+            self._set_parent_locked(request_id, now)
+            self.conn.commit()
+        return True
+
+    def mark_cancelling(self, job_id: int) -> None:
+        with self._lock:
+            self.conn.execute("UPDATE jobs SET cancel_requested_at = COALESCE(cancel_requested_at, ?) WHERE id = ?",
+                              (_now(), job_id))
+            self.conn.commit()
+
+    def cancel_queued(self, job_id: int) -> bool:
+        now = _now()
+        with self._lock:
+            updated = self.conn.execute(
+                "UPDATE jobs SET status = 'cancelled', finished_at = ? WHERE id = ? AND status = 'queued'",
+                (now, job_id),
+            )
+            if updated.rowcount == 1:
+                request_id = self.conn.execute(
+                    "SELECT request_id FROM jobs WHERE id = ?", (job_id,)
+                ).fetchone()["request_id"]
+                self._set_parent_locked(request_id, now)
+            self.conn.commit()
+        return updated.rowcount == 1
+
+    def _request(self, row) -> Request:
+        return Request(
+            id=row["id"],
+            public_id=row["public_id"],
+            requester=row["requester"],
+            status=row["status"],
+            team=row["team"],
+            application=row["application"],
+            platforms=tuple(json.loads(row["platforms"])),
+            areas=tuple(json.loads(row["areas"])),
+            environment=row["environment"],
+            test_type=row["test_type"],
+            slack_channel=row["slack_channel"],
+            form_message_ts=row["form_message_ts"],
+            permalink=row["permalink"],
+            started_at=row["started_at"],
+            finished_at=row["finished_at"],
+            thread_ts=row["thread_ts"],
+            tests=tuple(json.loads(row["tests"] or "[]")),
+            plan_job_id=int(row["plan_job_id"]) if row["plan_job_id"] else None,
+            plan_note=row["plan_note"],
+            plan_ticket=row["plan_ticket"],
+            plan_scenarios=int(row["plan_scenarios"]) if row["plan_scenarios"] else None,
+            not_run=tuple(json.loads(row["not_run"] or "[]")),
+            ai_rows=tuple(json.loads(row["ai_rows"] or "[]")),
+            ai_part=int(row["ai_part"]) if row["ai_part"] else None,
+            auto_mode=row["auto_mode"] or None,
+        )
+
+    def _job(self, row) -> Job:
+        return Job(
+            id=row["id"],
+            request_id=row["request_id"],
+            platform=row["platform"],
+            suite_id=row["suite_id"],
+            pool=row["pool"],
+            status=row["status"],
+            pipeline_id=row["pipeline_id"],
+            pipeline_url=row["pipeline_url"],
+            retry_count=row["retry_count"],
+            failure_reason=row["failure_reason"],
+            created_at=row["created_at"],
+            result_json=row["result_json"],
+            report_url=row["report_url"],
+            cancel_requested_at=row["cancel_requested_at"],
+        )

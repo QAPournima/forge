@@ -1,0 +1,1495 @@
+"""Request lifecycle for the Frontend Test proof of concept."""
+
+import json
+import logging
+import re
+import time
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from ondemand.catalog import (
+    APPLICATIONS,
+    application_label,
+    load_catalog,
+    MAX_TRANSIENT_FAILURES,
+    DEV_POOL_LIMIT,
+    QA_POOL_LIMIT,
+    SPEC_POOL_LIMIT,
+    REVIEW_CHANNEL_ID,
+    REVIEW_CHANNEL_NAME,
+    WEB_POOL_LIMIT,
+    canary_suite,
+)
+from ondemand import ai_rules
+from ondemand.gitlab import GitLabError
+from ondemand.mobile_gate import PHONE_POOL, gate_form
+from ondemand.phone import FakePhone
+from ondemand.plan_report import _file
+from ondemand.progress import plan_info
+from ondemand.runners import GitLabRunner, RunnerError, _run_title
+from ondemand import bugfix, develop, specify
+from ondemand.saved_tests import record as record_saved
+from ondemand.develop import TRIGGER as DEVELOP
+from ondemand.specify import TRIGGER as SPECIFY
+from ondemand.validate import TRIGGER as VALIDATE, Validator, _esc
+from ondemand.slack_ui import (build_cancel_offer, build_closed, build_duplicate, build_following, build_form, build_specify_form, build_summary, build_validate_form, clock as _clock,
+                               duplicate_choices, duplicate_text, format_result, status_label, summary_text)
+
+def _auto_flag(auto) -> str | None:
+    if auto == "retest":
+        return "retest"
+    return "1" if auto else None
+
+
+log = logging.getLogger("ondemand")
+PROGRESS_SECONDS = 20
+STOP_SECONDS = 600  # how long a run asked to stop may take to finish its current test
+_CLOSED = "This form was closed. Post `qualityhub` again for a new one."
+_DOT = {"passed": "🟢", "failed": "🔴", "running": "🔵", "queued": "🟡", "cancelled": "⚫"}
+
+_IN_PROGRESS = {"created", "waiting_for_resource", "preparing", "pending", "running", "manual", "scheduled"}
+# A leading "/" only reaches us with a space before it; Slack treats "/x" as a command.
+_TRIGGER = re.compile(r"^\s*/?qualityhub\s*$", re.IGNORECASE)
+_STOP_FIX = re.compile(r"^\s*stop\s+AI_CDO\s*$", re.IGNORECASE)
+_TRANSIENT = {429, 500, 502, 503, 504}
+
+
+def _develop_summary(ticket: str) -> str:
+    try:
+        from ondemand.demo_sources import read as read_demo
+        found = read_demo(ticket) or {}
+    except Exception:
+        return ticket
+    item = found.get("ticket") or {}
+    return str(item.get("summary") or ticket)
+
+
+def _review_step(status: str) -> str:
+    return {"review_findings": "findings", "review_fix": "fix"}.get(status, "mr")
+
+
+def _review_status(status: str) -> str:
+    """A note wait belongs to the review step that asked for it."""
+    return {note: review for review, note in bugfix.NOTE_STATUSES.items()}.get(status, status)
+
+
+def _seen_after(ts: str | None, previous: str | None) -> str:
+    try:
+        float(ts or "")
+        candidate = ts or "0"
+    except (TypeError, ValueError):
+        candidate = f"{time.time():.6f}"
+    return max(candidate, previous or "0", key=float)
+
+NOT_CONFIGURED = (
+    "That selection is not configured. This proof of concept runs the Frontend Test on Web only."
+)
+
+
+@dataclass
+class RunResult:
+    public_id: str | None = None
+    status: str | None = None
+    error: str | None = None
+    duplicate: bool = False
+
+
+class Service:
+    def __init__(self, store, gitlab, slack, channel: str = REVIEW_CHANNEL_ID, runner=None,
+                 public_url: str = "", reports_dir: str | None = None):
+        self.store = store
+        self.gitlab = gitlab
+        self.slack = slack
+        self.phone = FakePhone(None)
+        self.channel = channel
+        self.suite = canary_suite()
+        self._last_seen = None
+        self.runner = runner or GitLabRunner(gitlab, self.suite, names=getattr(slack, "user_name", None))
+        self.phone_runner = None
+        self.validator = Validator(store, gitlab, slack, self.suite, self.phone)
+        self.validator.start_run = self.start_validate_run
+        if getattr(self.runner, "supports_validate", False) and getattr(self.runner, "local_plan", None):
+            self.validator.plan_locally = self.runner.local_plan
+            self.validator.saved_dir = getattr(self.runner, "saved_dir", None)
+        self.public_url = public_url.rstrip("/")
+        self.reports_dir = reports_dir
+        self.cancel_link = None  # cancel_link(request) -> signed cancel url, sent only to the requester
+        self._progress = {}  # job id -> latest test counts shown on the card
+        self._progress_at = {}  # job id -> when the counts were last read
+
+    @property
+    def phone(self):
+        return self._phone
+
+    @phone.setter
+    def phone(self, detector):
+        self._phone = detector
+        validator = getattr(self, "validator", None)
+        if validator is not None:
+            validator.phone = detector
+
+    def page_url(self, request) -> str | None:
+        """QualityHub's own page for a request: live progress, then the report."""
+        return f"{self.public_url}/r/{request.public_id}" if self.public_url else None
+
+    def progress_url(self, request) -> str | None:
+        """QualityHub's live page while a run goes, then the GitLab report."""
+        job = self.store.jobs(request.id)[0]
+        if request.status not in ("queued", "running") and job.report_url:
+            return job.report_url
+        return self.page_url(request) or job.pipeline_url
+
+    def post_form(self, link_for=None, requester: str | None = None) -> str:
+        """link_for(ts) builds a start link; the link needs the form's own ts, so it is added after posting."""
+        ts = self.slack.post_message(self.channel, "Please configure your test execution.",
+                                     build_form(requester=requester))
+        if requester:
+            self.store.add_form(self.channel, ts, requester)
+        if link_for:
+            self.slack.update_message(
+                self.channel, ts, "Please configure your test execution.",
+                build_form(link_for(ts), requester=requester),
+            )
+        return ts
+
+    def watch_channel(self, link_for=None) -> None:
+        """Posts a form for each new 'qualityhub' message. Slack slash commands need app admin, so a keyword stands in."""
+        if self._last_seen is None:
+            self._last_seen = self.store.watch_cursor(self.channel)
+        if self._last_seen is None:
+            self._advance(f"{time.time():.6f}")
+            return
+        for message in self.slack.history(self.channel, self._last_seen):
+            if not (message.get("bot_id") or message.get("subtype")) and _STOP_FIX.match(message.get("text", "")):
+                self.stop_cdo_fix(message.get("user") or "", message["ts"])
+                self._advance(message["ts"])
+                continue
+            specified = SPECIFY.match(message.get("text", ""))
+            developed = DEVELOP.match(message.get("text", ""))
+            validate = VALIDATE.match(message.get("text", ""))
+            if not (message.get("bot_id") or message.get("subtype")) and specified:
+                try:
+                    self.begin_specify(self.channel, message, specified.group(1))
+                except Exception:
+                    log.exception("could not start a specification for %s", message["ts"])
+            elif not (message.get("bot_id") or message.get("subtype")) and developed:
+                try:
+                    self.begin_develop(self.channel, message, developed.group(1))
+                except Exception:
+                    log.exception("could not start development for %s", message["ts"])
+            elif not (message.get("bot_id") or message.get("subtype")) and validate:
+                try:
+                    self.validator.start(self.channel, message, validate.group(1))
+                except Exception:
+                    # Not retried: the pipeline may already exist, and a second one is a second AI call.
+                    log.exception("could not start a plan for %s", message["ts"])
+            elif not (message.get("bot_id") or message.get("subtype")) and _TRIGGER.match(message.get("text", "")):
+                try:
+                    self.slack.add_reaction(self.channel, message["ts"], "eyes")
+                except Exception:
+                    log.exception("could not react to %s", message["ts"])
+                try:
+                    self.post_form(link_for, requester=message["user"])
+                except Exception:
+                    # Not marked as seen, so the next round tries this message again.
+                    log.exception("could not post a form for %s", message["ts"])
+                    return
+            self._advance(message["ts"])
+        self.read_reviews()
+
+    def _advance(self, ts: str) -> None:
+        self._last_seen = max(self._last_seen or ts, ts, key=float)
+        self.store.set_watch_cursor(self.channel, self._last_seen)
+
+    def redraw_form(self, channel: str, message_ts: str, team: str | None, application: str | None,
+                    run_url: str | None, auto: list[str] | None = None) -> None:
+        if self.store.form_closed(channel, message_ts):
+            return
+        self.slack.update_message(channel, message_ts, "Please configure your test execution.",
+                                  build_form(run_url, application, team, auto="on" in (auto or [])))
+        # Closed while the redraw was on its way: put the closed card back.
+        if self.store.form_closed(channel, message_ts):
+            self.slack.update_message(channel, message_ts, "Test request closed",
+                                      build_closed(self.store.form_requester(channel, message_ts)))
+
+    def redraw_validate_form(self, channel: str, message_ts: str, team: str | None, application: str | None,
+                             refs: str, test_data: str, platforms: list[str], auto: list[str] | None = None) -> None:
+        self.slack.update_message(
+            channel, message_ts, "Run tests",
+            build_validate_form(refs, team, application, platforms, test_data, auto="on" in (auto or [])),
+        )
+
+    def close_form(self, channel: str, message_ts: str) -> str | None:
+        """Cancel on a form nobody ran. Returns an error when a run already started from it."""
+        draft = self.store.validate_form(channel, message_ts)
+        pending = self.store.specification_by_review(message_ts)
+        if pending and pending["status"] == "choose":
+            self.store.update_specification(pending["id"], status="skipped")
+            try:
+                self.slack.update_message(channel, message_ts, "Specification closed",
+                                          build_closed(pending["requester"]))
+            except Exception:
+                log.exception("closed specification %s not updated in Slack", message_ts)
+                return "The form is closed, but Slack was not updated. Click Cancel again."
+            return None
+        started = self.store.close_form(channel, message_ts)
+        if started:
+            return f"{started.public_id} already started; use Cancel request on its card instead."
+        if draft:
+            self.store.drop_validate_form(channel, message_ts)
+        requester = (draft or {}).get("requester") or self.store.form_requester(channel, message_ts)
+        try:
+            self.slack.update_message(channel, message_ts, "Test request closed", build_closed(requester))
+        except Exception:
+            log.exception("closed form %s not updated in Slack", message_ts)
+            return "The form is closed, but Slack was not updated. Click Cancel again."
+        return None
+
+    def run_from_form(self, user_id: str, channel: str, message_ts: str, selection: dict,
+                      force: bool = False, links=None) -> RunResult:
+        """links(message_ts, request) gives the signed Live progress / Notify me / Run anyway urls."""
+        if channel != self.channel:
+            return RunResult(error=f"Run this in #{REVIEW_CHANNEL_NAME}.")
+        existing = self.store.by_form(channel, message_ts)
+        if existing:
+            return RunResult(existing.public_id, existing.status)
+        if self.store.form_closed(channel, message_ts):
+            return RunResult(error=_CLOSED)
+        error = self._validate(selection)
+        if error:
+            return RunResult(error=error)
+        gate = gate_form(selection["application"], selection["platforms"], self.phone.connected())
+        if gate.kind == "refuse":
+            return RunResult(error=gate.message)
+        if not any(job.status == "queued" for job in gate.jobs):
+            return RunResult(error=NOT_CONFIGURED)
+        if not force:
+            same = self._recent_same_request([job.platform for job in gate.jobs], selection["application"])
+            if same:
+                self._show_duplicate(user_id, channel, message_ts, same,
+                                     links(message_ts, same) if links else None, selection)
+                return RunResult(same.public_id, same.status, duplicate=True)
+
+        permalink = self.slack.permalink(channel, message_ts)
+        request = self.store.create(user_id, channel, message_ts, permalink, self.suite, jobs=gate.jobs,
+                                     application=selection["application"],
+                                     auto_mode="1" if selection.get("auto") else None)
+        if request is None:
+            return RunResult(error=_CLOSED)
+        job = self.store.jobs(request.id)[0]
+        position = self.store.queue_position(job.id, job.pool)
+        status_url = getattr(self.runner, "status_url", None)
+        page = status_url(job.id) if status_url else None
+        progress = f" <{page}|Live progress>" if page else ""
+        auto_line = " Auto mode is on." if request.auto_mode else ""
+        self.slack.reply(
+            channel,
+            message_ts,
+            f"{request.public_id} accepted and queued. Position {position}. "
+            f"Up to {QA_POOL_LIMIT} QA sessions run at once.{auto_line}{progress}",
+        )
+        self._offer_cancel(request)
+        self.dispatch()
+        request = self.store.get(request.id)
+        self._refresh(request)
+        return RunResult(request.public_id, request.status)
+
+    def start_validate_from_form(self, user_id: str, channel: str, message_ts: str, selection: dict) -> str | None:
+        draft = self.store.validate_form(channel, message_ts)
+        if draft is None:
+            return "This form has expired."
+        if draft["requester"] != user_id:
+            return f"Only <@{draft['requester']}> can start this run."
+        refs = (selection.get("refs") or "").strip()
+        if not refs:
+            return "Add a ticket key or a merge request link."
+        data = (selection.get("test_data") or "").strip()
+        text = f"{refs}\ndata: {data}" if data else refs
+        team = selection.get("team") or self.suite.team_id
+        application = selection.get("application") or "auto"
+        platforms = selection.get("platforms") or ["web"]
+        runnable = [platform for platform in platforms if platform != "desktop"]
+        if not runnable:
+            return "Desktop is not configured yet. Choose Web or Mobile to start."
+        from ondemand.validate_plan import sketch
+        preview = sketch(text, team, application, getattr(self.validator, "saved_dir", None))
+        app = ((preview.get("plan") or {}).get("triage") or {}).get("app") or "storefront"
+        from ondemand.mobile_gate import gate_form
+        gate = gate_form(app, runnable, self.validator.phone.connected())
+        if gate.kind == "refuse":
+            return gate.message
+        if gate.kind == "skip":
+            return gate.message
+        jobs = tuple(job for job in gate.jobs if job.status == "queued")
+        if not jobs:
+            return "Desktop is not configured yet. Choose Web or Mobile to start."
+        return self.validator.start_from_form(
+            channel, user_id, message_ts, draft["source_ts"], text, team, application, jobs,
+            auto=bool(selection.get("auto")),
+        )
+
+    def start_validate_run(self, plan: dict, result: dict, job: dict, card_ts: str, jobs=None, team: str | None = None) -> None:
+        """Matched catalog tests run at once as a normal queued request; the planning reply becomes its card."""
+        if not getattr(self.runner, "supports_validate", False):
+            self.validator.say_not_run(plan, result, job, "validate runs need the GitLab runner, nothing ran.")
+            return
+        scenarios = [s for s in (result.get("plan") or {}).get("scenarios") or [] if isinstance(s, dict)]
+        ai = ai_rules.ai_rows(scenarios)
+        parts = (ai_rules.split_ai_rows(ai) if len(ai) > 1 and ai_rules.needs_split(len(result["tests"]), len(ai))
+                 else None)  # two runs only when each part has AI rows
+        note = (f"Planned {len(scenarios)} scenarios for {_esc(result.get('ticket'))} · "
+                f"{len(result['tests'])} automated tests")
+        if ai:
+            note += f" · {len(ai)} AI-written" + (" (two runs)" if parts else "")
+        note = "\n".join([note, *(_esc(line) for line in ai_rules.limit_lines(scenarios))])
+        permalink = self.slack.permalink(plan["slack_channel"], plan["message_ts"])
+        ran = {_file(t) for t in result["tests"]}
+        not_run = tuple(
+            ai_rules.limit_lines([s])[0] if isinstance(s.get("limit"), dict) else str(s.get("title") or "Untitled scenario")
+            for s in scenarios
+            if isinstance(s.get("limit"), dict) or not (ai_rules.is_ai_row(s) or (s.get("test") and _file(s["test"]) in ran)))
+
+        def shown(rows):
+            return tuple({"id": str(r.get("id") or ""), "title": str(r.get("title") or "Untitled scenario"),
+                          "priority": str(r.get("priority") or "P3")} for r in rows)
+
+        app = ((result.get("plan") or {}).get("triage") or {}).get("app")
+        request = self.store.create(plan["requester"], plan["slack_channel"], card_ts, permalink, self.suite,
+                                    thread_ts=plan["message_ts"], tests=tuple(result["tests"]),
+                                    application=app if app in APPLICATIONS else None,
+                                    team=team or ((result.get("plan") or {}).get("team")),
+                                    jobs=jobs,
+                                    plan_job_id=job["id"], plan_note=note, plan_ticket=str(result.get("ticket") or ""),
+                                    plan_scenarios=len(scenarios), not_run=not_run,
+                                    ai_rows=shown(parts[0] if parts else ai), ai_part=1 if parts else None,
+                                    auto_mode=_auto_flag(plan.get("auto")))
+        if request is None or request.status != "queued":
+            return  # a retry of a plan that already started
+        log.info("plan %s queued %s with %d tests", plan["id"], request.public_id, len(result["tests"]))
+        self._offer_cancel(request)
+        if request.auto_mode == "1" and request.ai_part != 2:
+            self.slack.reply(
+                plan["slack_channel"], plan["message_ts"],
+                f"{request.public_id} is in auto mode. A failed check continues to the fix and one retest.",
+            )
+        if parts:  # the second run has no card of its own: it speaks in the same thread
+            second = self.store.create(plan["requester"], plan["slack_channel"], f"{card_ts}#part2", permalink, self.suite,
+                                       thread_ts=plan["message_ts"], plan_job_id=job["id"], plan_note=note,
+                                       plan_ticket=str(result.get("ticket") or ""), plan_scenarios=len(scenarios),
+                                       ai_rows=shown(parts[1]), ai_part=2,
+                                       auto_mode=_auto_flag(plan.get("auto")))
+            if second is not None:
+                self._offer_cancel(second)
+        self.dispatch()
+        self._refresh_quietly(self.store.get(request.id))
+
+    def _count_by_test(self, job, result, tests: tuple = ()) -> None:
+        """A validate run counts automated tests (files), not the results a file records."""
+        file_counts = getattr(self.runner, "file_counts", None)
+        if not file_counts or result.status == "cancelled" or not result.total:
+            return
+        try:
+            counts = file_counts(job.pipeline_id, tests)
+        except Exception:
+            log.warning("job %s per-test counts not read", job.id, exc_info=True)
+            return
+        if counts:
+            result.total, result.passed, result.failed, result.skipped = (
+                counts["total"], counts["passed"], counts["failed"], counts["skipped"])
+            result.by_test = True
+
+    def _combined_reply(self, request, result) -> None:
+        """Part 2 of a split validate adds one line over both runs' scenario counts."""
+        first = self.store.part_one(request.thread_ts, request.plan_job_id) if request.thread_ts else None
+        try:
+            before = json.loads(self.store.jobs(first.id)[0].result_json or "{}").get("scenarios") if first else None
+        except ValueError:
+            before = None
+        after = getattr(result, "scenarios", None)
+        if not (before and after):
+            return
+        total = {k: before[k] + after[k] for k in ("total", "passed", "failed", "skipped")}
+        self.slack.reply(request.slack_channel, request.reply_ts,
+                         f"<@{request.requester}> *{total['passed']} passed · {total['failed']} failed · "
+                         f"{total['skipped']} skipped* (of {total['total']} scenarios, both parts)")
+
+    def _count_scenarios(self, job, result) -> None:
+        """With AI-written rows the final count is over every planned scenario (the plan page wrote it)."""
+        scenario_counts = getattr(self.runner, "scenario_counts", None)
+        if not scenario_counts or result.status == "cancelled":
+            return
+        try:
+            counts = scenario_counts(job.pipeline_id)
+        except Exception:
+            log.warning("job %s scenario counts not read", job.id, exc_info=True)
+            return
+        if not counts:
+            return
+        result.scenarios = counts
+        if counts["failed"]:
+            result.status = "failed"
+        elif counts["passed"] and result.status == "skipped":
+            result.status = "passed"
+
+    def _saved_and_bug(self, request, result) -> None:
+        """A validate run keeps passing AI tests and, on a failure, offers the bug hand-off."""
+        if not request.plan_job_id:
+            return
+        saved_dir = getattr(self.runner, "saved_dir", None)
+        if saved_dir and request.ai_rows:
+            try:
+                count = record_saved(saved_dir, request.application, request.ai_rows, result.status == "passed")
+            except Exception:
+                log.exception("request %s saved tests not written", request.public_id)
+                count = 0
+            if count and result.status == "passed":
+                self.slack.reply(
+                    request.slack_channel, request.reply_ts,
+                    f"Saved {count} AI-found tests for review in {request.application}/.",
+                )
+        if result.status == "failed":
+            details = bugfix.describe_bug(result)
+            if request.auto_mode:
+                self.continue_auto(request, details)
+            else:
+                self.offer_bug(request, details)
+
+    def offer_bug(self, request, details: str = "a check failed") -> None:
+        bug = self.store.add_bug(request.id, request.requester)
+        self.store.update_bug(bug["id"], details=details)
+        has_jira = bugfix.project_for(request.team) is not None
+        try:
+            self.slack.post_ephemeral(
+                request.slack_channel, request.requester, f"Found a likely product bug: {details}",
+                bugfix.offer_blocks(request.public_id, has_jira, details), thread_ts=request.reply_ts,
+            )
+        except Exception:
+            log.exception("request %s bug offer not sent", request.public_id)
+
+    def file_bug(self, user_id: str, public_id: str, response_url: str | None = None) -> str | None:
+        request, bug, error = self._bug_for(user_id, public_id)
+        if error:
+            return error
+        project = bugfix.project_for(request.team)
+        if project is None:
+            return self.begin_fix(user_id, public_id)
+        key = f"{project}-{1000 + bug['id']}"
+        summary = f"Found a likely product bug on {request.public_id}"
+        url = bugfix.save_dummy_bug(key, summary, f"Filed from {request.public_id}. {request.plan_ticket or ''}".strip())
+        self.store.set_bug(bug["id"], "filed", key)
+        self.slack.reply(request.slack_channel, request.reply_ts, f"Filed <{url}|{key}>: {summary}.")
+        if response_url:
+            try:
+                self.slack.respond(response_url, f"Filed {key}: {summary}.", replace=True)
+            except Exception:
+                log.exception("request %s bug confirmation not shown", public_id)
+        self.slack.post_ephemeral(
+            request.slack_channel, request.requester, f"Start the fix for {key}?",
+            bugfix.start_blocks(request.public_id, key), thread_ts=request.reply_ts,
+        )
+        return None
+
+    def decline_bug(self, user_id: str, public_id: str, keep_key: bool) -> str | None:
+        request, bug, error = self._bug_for(user_id, public_id)
+        if error:
+            return error
+        self.store.set_bug(bug["id"], "declined")
+        if keep_key and bug.get("bug_key"):
+            text = f"No. Only the bug key is kept: {bug['bug_key']}."
+        else:
+            text = "No thanks. No bug was filed."
+        self.slack.reply(request.slack_channel, request.reply_ts, text)
+        return None
+
+    def begin_fix(self, user_id: str, public_id: str) -> str | None:
+        request, bug, error = self._bug_for(user_id, public_id)
+        if error:
+            return error
+        if bug["status"] not in ("offered", "filed"):
+            return f"{public_id} is not waiting to start a fix."
+        key = bug.get("bug_key") or request.public_id
+        details = bug.get("details") or "a check failed"
+        ticket = request.plan_ticket or key
+        app = application_label(request.application)
+        for text in bugfix.investigation_posts(request.public_id, ticket, app, details, key):
+            self.slack.reply(request.slack_channel, request.reply_ts, text)
+        self._ask_review(request, bug, "review_findings", "findings")
+        return None
+
+    def review_bug(self, user_id: str, public_id: str, decision: str, note: str = "") -> str | None:
+        """One Slack review. Approve moves to the next fix step. Skip stops. Change stays on this step."""
+        request, bug, error = self._bug_for(user_id, public_id)
+        if error:
+            return error
+        status = _review_status(bug["status"])
+        if status not in bugfix.REVIEW_STATUSES:
+            return f"{public_id} is not waiting for a review."
+        self._clear_review(request, bug)
+        if decision == "ask_change":
+            ts = self.slack.reply(request.slack_channel, request.reply_ts, bugfix.CHANGE_ASK)
+            self.store.update_bug(
+                bug["id"], status=bugfix.NOTE_STATUSES[status],
+                seen_ts=_seen_after(ts, bug.get("seen_ts")), review_ts="",
+            )
+            return None
+        if decision == "skip":
+            self.store.set_bug(bug["id"], "skipped")
+            self.slack.reply(request.slack_channel, request.reply_ts,
+                             "Skipped. Left with you. No further step will run.")
+            return None
+        if decision == "ok":
+            self.slack.reply(request.slack_channel, request.reply_ts,
+                             "Noted. Reply `approve` when this step should continue.")
+            self._ask_review(request, bug, status, _review_step(status))
+            return None
+        if decision == "change":
+            self._repost_step(request, bug, note or "no detail given", status)
+            return None
+        if decision != "approve":
+            return None
+        key = bug.get("bug_key") or request.public_id
+        details = bug.get("details") or "a check failed"
+        url = bugfix.draft_url(key)
+        if status == "review_findings":
+            self.slack.reply(request.slack_channel, request.reply_ts, bugfix.fix_plan_post(key, details))
+            self._ask_review(request, bug, "review_fix", "fix")
+        elif status == "review_fix":
+            self.slack.reply(request.slack_channel, request.reply_ts, bugfix.draft_mr_post(key, url))
+            self._ask_review(request, bug, "review_mr", "mr")
+        else:
+            self._offer_validation(request, bug, key, url)
+        return None
+
+    def read_reviews(self) -> None:
+        """Thread replies `approve`, `change: ...`, and `skip` are the same review as the buttons."""
+        read = getattr(self.slack, "thread_replies", None)
+        if read is None:
+            return
+        for bug in self.store.bugs_awaiting_review():
+            request = self.store.get(bug["request_id"])
+            try:
+                messages = read(request.slack_channel, request.reply_ts, bug.get("seen_ts") or "0")
+            except Exception:
+                log.exception("request %s review replies not read", request.public_id)
+                continue
+            for message in messages:
+                if not message.get("ts"):
+                    continue
+                self.store.update_bug(bug["id"], seen_ts=message["ts"])
+                if message.get("bot_id") or message.get("subtype") or message.get("user") != bug["requester"]:
+                    continue
+                text = message.get("text") or ""
+                if bug["status"] == "offer_validate":
+                    answer = bugfix.parse_validate_answer(text)
+                    if answer == "yes":
+                        self.start_fix_validation(bug["requester"], request.public_id)
+                    elif answer == "no":
+                        self.decline_fix_validation(bug["requester"], request.public_id)
+                    break
+                parsed = bugfix.parse_review(text)
+                waiting_for_note = bug["status"] in bugfix.NOTE_STATUSES.values()
+                if waiting_for_note and (parsed is None or parsed[0] == "change"):
+                    note = parsed[1] if parsed else text.strip()
+                    if not note:
+                        continue
+                    self.review_bug(bug["requester"], request.public_id, "change", note)
+                    break
+                if not parsed:
+                    continue
+                decision, note = parsed
+                self.review_bug(bug["requester"], request.public_id, decision, note)
+                break
+        self._read_develop_replies()
+        self._read_spec_replies()
+
+    def _offer_validation(self, request, bug, key: str, url: str) -> None:
+        self.slack.reply(request.slack_channel, request.reply_ts, bugfix.done_post(key, url))
+        ts = self.slack.post_message(
+            request.slack_channel, "Run QualityHub validate against this fix?",
+            bugfix.validate_offer_blocks(request.public_id, key, url), thread_ts=request.reply_ts,
+        )
+        self.store.update_bug(
+            bug["id"], status="offer_validate", seen_ts=_seen_after(ts, bug.get("seen_ts")), review_ts=ts,
+        )
+
+    def start_fix_validation(self, user_id: str, public_id: str) -> str | None:
+        """Yes on the fix MR starts the same QA validation flow as `qualityhub validate`."""
+        request, bug, error = self._bug_for(user_id, public_id)
+        if error:
+            return error
+        if bug["status"] != "offer_validate":
+            return f"{public_id} is not waiting to validate the fix."
+        self._clear_review(request, bug)
+        key = bug.get("bug_key") or request.public_id
+        url = bugfix.draft_url(key)
+        error = self._queue_validation(
+            request.slack_channel, user_id, request.reply_ts, key, url,
+            (request.plan_ticket or "").strip(), request.team or self.suite.team_id,
+            request.application or "auto",
+            [platform for platform in request.platforms if platform != "desktop"] or ["web"],
+        )
+        if error:
+            return error
+        self.store.set_bug(bug["id"], "validated")
+        return None
+
+    def decline_fix_validation(self, user_id: str, public_id: str) -> str | None:
+        request, bug, error = self._bug_for(user_id, public_id)
+        if error:
+            return error
+        if bug["status"] != "offer_validate":
+            return f"{public_id} is not waiting to validate the fix."
+        self._clear_review(request, bug)
+        self.store.set_bug(bug["id"], "drafted")
+        self.slack.reply(request.slack_channel, request.reply_ts,
+                         "No validation run. The draft stays for review.")
+        return None
+
+    def _queue_validation(self, channel: str, user_id: str, thread_ts: str, key: str, url: str,
+                          ticket: str, team: str, application: str, platforms: list[str],
+                          auto: bool | str = False) -> str | None:
+        """Start QualityHub validate on a draft MR. A later failure uses the bug, fix, and retest flow."""
+        text = f"{url} {ticket}".strip()
+        from ondemand.mobile_gate import gate_form
+        from ondemand.validate_plan import sketch
+        preview = sketch(text, team, application, getattr(self.validator, "saved_dir", None))
+        app = ((preview.get("plan") or {}).get("triage") or {}).get("app") or application or "storefront"
+        gate = gate_form(app, platforms, self.validator.phone.connected())
+        if gate.kind in ("refuse", "skip"):
+            self.slack.reply(channel, thread_ts, gate.message)
+            return gate.message
+        jobs = tuple(job for job in gate.jobs if job.status == "queued")
+        if not jobs:
+            message = "Desktop is not configured yet. Choose Web or Mobile to start."
+            self.slack.reply(channel, thread_ts, message)
+            return message
+        card = self.slack.post_message(
+            channel, f"QA validation started for {key}.",
+            [{"type": "section", "text": {"type": "mrkdwn", "text": f"QA validation started for <{url}|{key}>."}}],
+            thread_ts=thread_ts,
+        )
+        started = self.validator.start_from_form(
+            channel, user_id, card, thread_ts, text, team, application, jobs, auto=auto,
+        )
+        if started:
+            self.slack.reply(channel, thread_ts, started)
+            return started
+        return None
+
+    def begin_specify(self, channel: str, message: dict, request_text: str) -> None:
+        """`qualityhub specify <text>` posts a start card. Start reads the auto mode checkbox."""
+        brief = re.sub(r"^<(https?://[^|>]+)(?:\|[^>]*)?>", r"\1", (request_text or "")).strip()
+        brief = " ".join(brief.split())
+        user = message.get("user") or ""
+        if not brief:
+            self.slack.reply(channel, message["ts"], f"<@{user}> {specify.USAGE}")
+            return
+        if len(brief) > 500:
+            brief = brief[:497] + "..."
+        row = self.store.add_specification(user, channel, message["ts"], brief, status="choose")
+        form_ts = self.slack.post_message(
+            channel, "Start this specification", build_specify_form(brief, row["id"]), thread_ts=message["ts"],
+        )
+        self.store.update_specification(row["id"], review_ts=form_ts)
+
+    def start_specify(self, user_id: str, spec_id: str, auto: bool) -> str | None:
+        try:
+            row = self.store.specification(int(spec_id))
+        except (TypeError, ValueError):
+            row = None
+        if row is None:
+            return "That specification does not exist."
+        if user_id != row["requester"]:
+            return f"Only <@{row['requester']}> can start this."
+        if row["status"] != "choose":
+            return "This specification already started."
+        if len(self.store.specifications_awaiting()) >= SPEC_POOL_LIMIT:
+            return (
+                f"{SPEC_POOL_LIMIT} specifications are already in progress. "
+                "Wait for one to finish, then start again."
+            )
+        try:
+            self.slack.update_message(
+                row["slack_channel"], row.get("review_ts") or row["thread_ts"], "Specification started",
+                [{"type": "section", "text": {"type": "mrkdwn", "text": "Specification started."}}],
+            )
+        except Exception:
+            log.exception("specification %s start card not updated", row["id"])
+        if auto:
+            return self._run_spec_auto(row)
+        self.store.update_specification(row["id"], auto_mode=None)
+        self.slack.reply(
+            row["slack_channel"], row["thread_ts"],
+            "The platform orchestrates the engineering agents through each step: "
+            "PRD, tickets, code, QA, then a bug fix if a check fails.",
+        )
+        self.slack.reply(row["slack_channel"], row["thread_ts"], specify.prd_post(row["brief"]))
+        self._ask_spec(row, "prd")
+        return None
+
+    def _run_spec_auto(self, row: dict) -> str | None:
+        self.store.update_specification(row["id"], status="auto", auto_mode="1")
+        learned = self._lesson_lines(None)
+        earlier = f" Learned earlier: {learned[-1]}" if learned else ""
+        self.slack.reply(
+            row["slack_channel"], row["thread_ts"],
+            "Auto mode is on. Agents run the PRD, tickets, code, QA, bug, fix, and retest "
+            f"without waiting for approval.{earlier}",
+        )
+        self.slack.reply(row["slack_channel"], row["thread_ts"], specify.prd_post(row["brief"]))
+        self.slack.reply(row["slack_channel"], row["thread_ts"], specify.tickets_post(row["id"], row["brief"]))
+        key, url, ticket_text = specify.draft_target(row["id"], row["brief"])
+        self.slack.reply(
+            row["slack_channel"], row["thread_ts"],
+            specify.code_post(row["id"], url, brief=row["brief"]),
+        )
+        self.store.update_specification(row["id"], mr_url=url)
+        return self._queue_validation(
+            row["slack_channel"], row["requester"], row["thread_ts"], key, url, ticket_text,
+            self.suite.team_id, "auto", ["web"], auto=True,
+        )
+
+    def continue_auto(self, request, details: str) -> None:
+        """One unattended fix and retest. A failed retest stops and keeps the lesson."""
+        self._remember(request.application, details)
+        if request.auto_mode == "retest":
+            self.slack.reply(
+                request.slack_channel, request.reply_ts,
+                f"Auto mode stopped after the retest. Learned: {details}",
+            )
+            bug = self.store.bug(request.id)
+            if bug is not None:
+                self.store.set_bug(bug["id"], "auto_stopped")
+            return
+        existing = self.store.bug(request.id)
+        if existing and existing["status"] in ("validated", "auto_stopped"):
+            self.slack.reply(
+                request.slack_channel, request.reply_ts,
+                "Auto mode already ran the retest for this request.",
+            )
+            return
+        bug = existing or self.store.add_bug(request.id, request.requester)
+        self.store.update_bug(bug["id"], details=details)
+        project = bugfix.project_for(request.team)
+        key = f"{project}-{1000 + bug['id']}" if project else request.public_id
+        if project:
+            url = bugfix.save_dummy_bug(
+                key, f"Found a likely product bug on {request.public_id}",
+                f"Filed from {request.public_id}. {request.plan_ticket or ''}".strip(),
+            )
+            self.slack.reply(request.slack_channel, request.reply_ts, f"Filed <{url}|{key}>. Auto mode did not wait.")
+        self.store.set_bug(bug["id"], "filed", key)
+        ticket = request.plan_ticket or key
+        app = application_label(request.application)
+        for text in bugfix.investigation_posts(request.public_id, ticket, app, details, key):
+            self.slack.reply(request.slack_channel, request.reply_ts, text)
+        self.slack.reply(request.slack_channel, request.reply_ts, bugfix.fix_plan_post(key, details))
+        draft = bugfix.draft_url(key)
+        self.slack.reply(request.slack_channel, request.reply_ts, bugfix.draft_mr_post(key, draft))
+        learned = self._lesson_lines(request.application)
+        earlier = f" Learned earlier: {learned[-1]}" if learned else ""
+        self.slack.reply(
+            request.slack_channel, request.reply_ts,
+            f"Auto mode learned this failure and is running the retest.{earlier}",
+        )
+        self._queue_validation(
+            request.slack_channel, request.requester, request.reply_ts, key, draft,
+            request.plan_ticket or key, request.team or self.suite.team_id,
+            request.application or "auto", ["web"], auto="retest",
+        )
+        self.store.set_bug(bug["id"], "validated")
+
+    def _lesson_lines(self, application: str | None) -> list[str]:
+        root = getattr(self.runner, "saved_dir", None)
+        if not root:
+            return []
+        from ondemand.lessons import lines
+        return lines(Path(root), application or "storefront")
+
+    def _remember(self, application: str | None, text: str) -> None:
+        root = getattr(self.runner, "saved_dir", None)
+        if not root:
+            return
+        from ondemand.lessons import record
+        record(Path(root), application or "storefront", text)
+
+    def specify_review(self, user_id: str, spec_id: str, decision: str, note: str = "") -> str | None:
+        try:
+            row = self.store.specification(int(spec_id))
+        except (TypeError, ValueError):
+            row = None
+        if row is None:
+            return "That specification does not exist."
+        if user_id != row["requester"]:
+            return f"Only <@{row['requester']}> can answer this."
+        status = {waiting: step for step, waiting in specify.NOTE_STATUSES.items()}.get(row["status"], row["status"])
+        if status not in ("prd", "tickets", "code", "offer_qa"):
+            return "This specification is not waiting for a review."
+        self._clear_buttons(row["slack_channel"], row.get("review_ts"))
+        if decision == "ask_change" and status in specify.REVIEW_STATUSES:
+            ts = self.slack.reply(row["slack_channel"], row["thread_ts"], bugfix.CHANGE_ASK)
+            self.store.update_specification(
+                row["id"], status=specify.NOTE_STATUSES[status],
+                seen_ts=_seen_after(ts, row.get("seen_ts")), review_ts="",
+            )
+            return None
+        if decision in ("skip", "no"):
+            self.store.update_specification(row["id"], status="skipped")
+            text = ("No test. The draft stays for review." if status == "offer_qa"
+                    else "Skipped. The specification stays with you. No pull request was opened.")
+            self.slack.reply(row["slack_channel"], row["thread_ts"], text)
+            return None
+        if decision == "change" and status in specify.REVIEW_STATUSES:
+            self.slack.reply(row["slack_channel"], row["thread_ts"], self._spec_body(row, status, note))
+            self._ask_spec(row, status)
+            return None
+        if decision in ("approve", "yes") and status == "prd":
+            self.slack.reply(row["slack_channel"], row["thread_ts"], specify.tickets_post(row["id"], row["brief"]))
+            self._ask_spec(row, "tickets")
+            return None
+        if decision == "approve" and status == "tickets":
+            _key, url, _text = specify.draft_target(row["id"], row["brief"])
+            self.slack.reply(
+                row["slack_channel"], row["thread_ts"],
+                specify.code_post(row["id"], url, brief=row["brief"]),
+            )
+            self.store.update_specification(row["id"], mr_url=url)
+            self._ask_spec(row, "code")
+            return None
+        if decision == "approve" and status == "code":
+            _key, url, _text = specify.draft_target(row["id"], row["brief"])
+            url = row.get("mr_url") or url
+            ts = self.slack.post_message(
+                row["slack_channel"], "Run QA on this change?",
+                specify.test_blocks(row["id"], url, row["brief"]), thread_ts=row["thread_ts"],
+            )
+            self.store.update_specification(
+                row["id"], status="offer_qa", mr_url=url,
+                seen_ts=_seen_after(ts, row.get("seen_ts")), review_ts=ts,
+            )
+            return None
+        if decision in ("approve", "yes") and status == "offer_qa":
+            key, url, ticket_text = specify.draft_target(row["id"], row["brief"])
+            url = row.get("mr_url") or url
+            error = self._queue_validation(
+                row["slack_channel"], user_id, row["thread_ts"], key, url, ticket_text,
+                self.suite.team_id, "auto", ["web"],
+            )
+            if error:
+                return error
+            self.store.update_specification(row["id"], status="testing", mr_url=url)
+            return None
+        return None
+
+    def _spec_body(self, row: dict, step: str, note: str) -> str:
+        if step == "tickets":
+            return specify.tickets_post(row["id"], row["brief"], note or "no detail given")
+        if step == "code":
+            return specify.code_post(
+                row["id"], row.get("mr_url") or specify.draft_for(row["id"], row["brief"]),
+                note or "no detail given", row["brief"],
+            )
+        return specify.prd_post(row["brief"], note or "no detail given")
+
+    def _read_spec_replies(self) -> None:
+        read = getattr(self.slack, "thread_replies", None)
+        if read is None:
+            return
+        for row in self.store.specifications_awaiting():
+            try:
+                messages = read(row["slack_channel"], row["thread_ts"], row.get("seen_ts") or "0")
+            except Exception:
+                log.exception("specification %s replies not read", row["id"])
+                continue
+            for message in messages:
+                if not message.get("ts"):
+                    continue
+                self.store.update_specification(row["id"], seen_ts=message["ts"])
+                if message.get("bot_id") or message.get("subtype") or message.get("user") != row["requester"]:
+                    continue
+                text = message.get("text") or ""
+                if row["status"] == "offer_qa":
+                    answer = bugfix.parse_validate_answer(text)
+                    parsed = bugfix.parse_review(text)
+                    if answer == "yes" or (parsed and parsed[0] == "approve"):
+                        self.specify_review(row["requester"], row["id"], "yes")
+                    elif answer == "no" or (parsed and parsed[0] == "skip"):
+                        self.specify_review(row["requester"], row["id"], "no")
+                    break
+                parsed = bugfix.parse_review(text)
+                waiting = row["status"] in specify.NOTE_STATUSES.values()
+                if waiting and (parsed is None or parsed[0] == "change"):
+                    note = parsed[1] if parsed else text.strip()
+                    if not note:
+                        continue
+                    self.specify_review(row["requester"], row["id"], "change", note)
+                    break
+                if not parsed:
+                    continue
+                decision, note = parsed
+                self.specify_review(row["requester"], row["id"], decision, note)
+                break
+
+    def _ask_spec(self, row: dict, step: str) -> None:
+        ts = self.slack.post_message(
+            row["slack_channel"], "Review this step",
+            specify.review_blocks(row["id"], step), thread_ts=row["thread_ts"],
+        )
+        self.store.update_specification(
+            row["id"], status=step, seen_ts=_seen_after(ts, row.get("seen_ts")), review_ts=ts,
+        )
+
+    def begin_develop(self, channel: str, message: dict, request_text: str) -> None:
+        """`qualityhub develop <ticket>` builds the change and the MR before the first test."""
+        ticket = re.sub(r"^<(https?://[^|>]+)(?:\|[^>]*)?>", r"\1", (request_text or "")).strip()
+        user = message.get("user") or ""
+        if not ticket:
+            self.slack.reply(channel, message["ts"], f"<@{user}> {develop.USAGE}")
+            return
+        summary = _develop_summary(ticket)
+        row = self.store.add_development(
+            user, channel, message["ts"], ticket, summary,
+            limit=DEV_POOL_LIMIT, open_statuses=develop.OPEN_STATUSES,
+        )
+        if row is None:
+            self.slack.reply(
+                channel, message["ts"],
+                f"<@{user}> {DEV_POOL_LIMIT} developments are already in progress. "
+                "Wait for one to finish, then start again.",
+            )
+            return
+        self.slack.reply(channel, message["ts"], develop.plan_post(ticket, summary))
+        self._ask_develop(row, "plan")
+
+    def develop_review(self, user_id: str, dev_id: str, decision: str, note: str = "") -> str | None:
+        try:
+            row = self.store.development(int(dev_id))
+        except (TypeError, ValueError):
+            row = None
+        if row is None:
+            return "That development does not exist."
+        if user_id != row["requester"]:
+            return f"Only <@{row['requester']}> can answer this."
+        status = {waiting: step for step, waiting in develop.NOTE_STATUSES.items()}.get(row["status"], row["status"])
+        if status not in ("plan", "change", "offer_test"):
+            return f"{row['ticket']} is not waiting for a review."
+        self._clear_buttons(row["slack_channel"], row.get("review_ts"))
+        if decision == "ask_change" and status in develop.REVIEW_STATUSES:
+            ts = self.slack.reply(row["slack_channel"], row["thread_ts"], bugfix.CHANGE_ASK)
+            self.store.update_development(
+                row["id"], status=develop.NOTE_STATUSES[status],
+                seen_ts=_seen_after(ts, row.get("seen_ts")), review_ts="",
+            )
+            return None
+        if decision in ("skip", "no"):
+            self.store.update_development(row["id"], status="skipped")
+            text = ("No test. The draft stays for review." if status == "offer_test"
+                    else "Skipped. Left with you. No merge request was opened.")
+            self.slack.reply(row["slack_channel"], row["thread_ts"], text)
+            return None
+        if decision == "change" and status in develop.REVIEW_STATUSES:
+            body = develop.plan_post(row["ticket"], row.get("summary") or row["ticket"])
+            if status == "change":
+                body = develop.change_post(row["ticket"], note or "no detail given")
+            elif note:
+                body = f"Adjusted for your note: {note}\n\n{body}"
+            self.slack.reply(row["slack_channel"], row["thread_ts"], body)
+            self._ask_develop(row, status)
+            return None
+        if decision in ("approve", "yes") and status == "plan":
+            self.slack.reply(row["slack_channel"], row["thread_ts"], develop.change_post(row["ticket"]))
+            self._ask_develop(row, "change")
+            return None
+        if decision == "approve" and status == "change":
+            url = develop.mr_for(row["ticket"])
+            ts = self.slack.post_message(
+                row["slack_channel"], "Test these changes?",
+                develop.test_blocks(row["id"], row["ticket"], url), thread_ts=row["thread_ts"],
+            )
+            self.store.update_development(
+                row["id"], status="offer_test", mr_url=url,
+                seen_ts=_seen_after(ts, row.get("seen_ts")), review_ts=ts,
+            )
+            return None
+        if decision in ("approve", "yes") and status == "offer_test":
+            url = row.get("mr_url") or develop.mr_for(row["ticket"])
+            error = self._queue_validation(
+                row["slack_channel"], user_id, row["thread_ts"], row["ticket"], url, row["ticket"],
+                self.suite.team_id, "auto", ["web"],
+            )
+            if error:
+                return error
+            self.store.update_development(row["id"], status="testing", mr_url=url)
+            return None
+        return None
+
+    def _read_develop_replies(self) -> None:
+        read = getattr(self.slack, "thread_replies", None)
+        if read is None:
+            return
+        for row in self.store.developments_awaiting():
+            try:
+                messages = read(row["slack_channel"], row["thread_ts"], row.get("seen_ts") or "0")
+            except Exception:
+                log.exception("development %s replies not read", row["id"])
+                continue
+            for message in messages:
+                if not message.get("ts"):
+                    continue
+                self.store.update_development(row["id"], seen_ts=message["ts"])
+                if message.get("bot_id") or message.get("subtype") or message.get("user") != row["requester"]:
+                    continue
+                text = message.get("text") or ""
+                if row["status"] == "offer_test":
+                    answer = bugfix.parse_validate_answer(text)
+                    parsed = bugfix.parse_review(text)
+                    if answer == "yes" or (parsed and parsed[0] == "approve"):
+                        self.develop_review(row["requester"], row["id"], "yes")
+                    elif answer == "no" or (parsed and parsed[0] == "skip"):
+                        self.develop_review(row["requester"], row["id"], "no")
+                    break
+                parsed = bugfix.parse_review(text)
+                waiting = row["status"] in develop.NOTE_STATUSES.values()
+                if waiting and (parsed is None or parsed[0] == "change"):
+                    note = parsed[1] if parsed else text.strip()
+                    if not note:
+                        continue
+                    self.develop_review(row["requester"], row["id"], "change", note)
+                    break
+                if not parsed:
+                    continue
+                decision, note = parsed
+                self.develop_review(row["requester"], row["id"], decision, note)
+                break
+
+    def _ask_develop(self, row: dict, step: str) -> None:
+        ts = self.slack.post_message(
+            row["slack_channel"], "Review this step",
+            develop.review_blocks(row["id"], step), thread_ts=row["thread_ts"],
+        )
+        self.store.update_development(
+            row["id"], status=step, seen_ts=_seen_after(ts, row.get("seen_ts")), review_ts=ts,
+        )
+
+    def _clear_buttons(self, channel: str, ts: str | None) -> None:
+        if not ts:
+            return
+        try:
+            self.slack.update_message(channel, ts, "Reviewed.",
+                                      [{"type": "section", "text": {"type": "mrkdwn", "text": "Reviewed."}}])
+        except Exception:
+            log.exception("review buttons not cleared in %s", channel)
+
+    def _ask_review(self, request, bug, status: str, step: str) -> None:
+        ts = self.slack.post_message(
+            request.slack_channel, "Review this step",
+            bugfix.review_blocks(request.public_id, step), thread_ts=request.reply_ts,
+        )
+        seen = _seen_after(ts, bug.get("seen_ts"))
+        self.store.update_bug(bug["id"], status=status, seen_ts=seen, review_ts=ts)
+
+    def _repost_step(self, request, bug, note: str, status: str) -> None:
+        key = bug.get("bug_key") or request.public_id
+        if status == "review_findings":
+            text = f"Adjusted for your note: {note}\n\n" + bugfix.investigation_posts(
+                request.public_id, request.plan_ticket or key, application_label(request.application),
+                bug.get("details") or "a check failed", key,
+            )[-1]
+            step = "findings"
+        elif status == "review_fix":
+            text = bugfix.fix_plan_post(key, bug.get("details") or "a check failed", note)
+            step = "fix"
+        else:
+            text = bugfix.draft_mr_post(key, bugfix.draft_url(key), note)
+            step = "mr"
+        self.slack.reply(request.slack_channel, request.reply_ts, text)
+        self._ask_review(request, bug, status, step)
+
+    def _clear_review(self, request, bug) -> None:
+        ts = bug.get("review_ts")
+        if not ts:
+            return
+        try:
+            self.slack.update_message(request.slack_channel, ts, "Reviewed.",
+                                      [{"type": "section", "text": {"type": "mrkdwn", "text": "Reviewed."}}])
+        except Exception:
+            log.exception("request %s review buttons not cleared", request.public_id)
+
+    def stop_cdo_fix(self, user_id: str, message_ts: str) -> None:
+        bug = self.store.open_fix(user_id)
+        if bug is None:
+            row = self.store.open_development(user_id)
+            if row is None:
+                spec = self.store.open_specification(user_id)
+                if spec is None:
+                    self.slack.reply(self.channel, message_ts, f"<@{user_id}> CDO has no fix in progress.")
+                    return
+                self.store.update_specification(spec["id"], status="stopped")
+                self.slack.reply(self.channel, message_ts, f"<@{user_id}> CDO stopped. The specification is waiting.")
+                return
+            self.store.update_development(row["id"], status="stopped")
+            self.slack.reply(self.channel, message_ts, f"<@{user_id}> CDO stopped. The development is waiting.")
+            return
+        self.store.set_bug(bug["id"], "stopped")
+        self.slack.reply(self.channel, message_ts, f"<@{user_id}> CDO stopped. The fix is waiting.")
+
+    def _bug_for(self, user_id: str, public_id: str):
+        request = self.store.get_public(public_id)
+        if request is None:
+            return None, None, "That request does not exist."
+        if user_id != request.requester:
+            return None, None, f"Only <@{request.requester}> can answer this."
+        bug = self.store.bug(request.id)
+        if bug is None:
+            return None, None, f"{public_id} has no bug offer."
+        return request, bug, None
+
+    def _offer_cancel(self, request) -> None:
+        if not self.cancel_link:
+            return
+        try:
+            self.slack.post_ephemeral(request.slack_channel, request.requester, f"Cancel {request.public_id}",
+                                      build_cancel_offer(request, self.cancel_link(request)),
+                                      thread_ts=request.reply_ts)
+        except Exception:
+            log.exception("request %s cancel offer not sent", request.public_id)
+
+    def dispatch(self) -> None:
+        self._dispatch_pool(self.suite.pool, WEB_POOL_LIMIT)
+        self._dispatch_pool(PHONE_POOL, 1)
+
+    def _runner_for(self, job, *, web_fallback: bool = False):
+        """Phone jobs use phone_runner. Poll skips them until it is set; cancel may use the web runner."""
+        if job.pool == PHONE_POOL:
+            if self.phone_runner is not None:
+                return self.phone_runner
+            return self.runner if web_fallback else None
+        return self.runner
+
+    def _outcome_text(self, request, job, terminal_text: str, open_suffix: str = "") -> str:
+        """Finished or failed wording is only for a terminal parent."""
+        if request.status in ("queued", "running"):
+            text = (f"<@{request.requester}> The {job.platform} job finished. "
+                    f"{request.public_id} is still open.")
+            if open_suffix:
+                text = f"{text} {open_suffix}"
+            return text
+        return terminal_text
+
+    def _dispatch_pool(self, pool: str, limit: int) -> None:
+        if pool == PHONE_POOL and self.phone_runner is None:
+            return
+        runner = self.phone_runner if pool == PHONE_POOL else self.runner
+        while True:
+            job = self.store.claim_next(pool, limit)
+            if job is None:
+                return
+            request = self.store.get(job.request_id)
+            try:
+                run_id, run_url = runner.start(job, request)
+            except GitLabError as exc:
+                self._gitlab_failed(job, exc)
+                return
+            except RunnerError as exc:
+                self._gitlab_failed(job, GitLabError(0, str(exc)))
+                return
+            self.store.attach_pipeline(job.id, run_id, run_url)
+            log.info("request %s job %s run %s", request.public_id, job.id, run_id)
+            request = self.store.get(request.id)
+            self._refresh(request)
+            self.slack.reply(
+                request.slack_channel,
+                request.reply_ts,
+                f"<@{request.requester}> Execution started for {request.public_id}. "
+                f"<{self.page_url(request) or run_url}|Live progress>",
+            )
+
+    def poll(self) -> None:
+        self.read_reviews()
+        for job in self.store.running_with_pipeline():
+            runner = self._runner_for(job)
+            if runner is None:
+                continue
+            if not runner.finished(job.pipeline_id):
+                self._show_progress(job)
+                self._cancel_if_stuck(job)
+                continue
+            self._progress.pop(job.id, None)
+            self._progress_at.pop(job.id, None)
+            request = self.store.get(job.request_id)
+            result = runner.result(job.pipeline_id, request.tests)
+            if request.plan_job_id:
+                self._count_by_test(job, result, request.tests)
+                self._count_scenarios(job, result)
+            if result.status == "cancelled" and not result.report_url:
+                # No artifacts to copy: the live page shows what ran, from the log.
+                result.report_url = self.page_url(request) if result.total else None
+            else:
+                self._save_report(job, request)  # before the page stops refreshing
+            if not self.store.complete(job.id, result.status, result.to_json(), result.report_url, result.reason):
+                continue
+            request = self.store.get(job.request_id)
+            log.info("request %s job %s finished %s", request.public_id, job.id, result.status)
+            text = self._outcome_text(request, job, format_result(request, result, job.pipeline_url, job))
+            followers = [u for u in self.store.followers(request.id) if u != request.requester]
+            if followers:
+                text += "\n\nAlso for: " + " ".join(f"<@{u}>" for u in followers)
+            self.slack.reply(request.slack_channel, request.reply_ts, text)
+            self._saved_and_bug(request, result)
+            if request.auto_mode and result.status == "failed" and not request.plan_job_id:
+                self.continue_auto(request, bugfix.describe_bug(result))
+            if request.ai_part == 2 and request.status not in ("queued", "running"):
+                self._combined_reply(request, result)
+            self._refresh_quietly(request)
+        self.dispatch()
+        self._refresh_queue()
+        try:
+            self.validator.poll()
+        except Exception:
+            log.exception("plan poll failed")
+
+    def _recent_same_request(self, platforms: list[str] | None = None, application: str | None = None):
+        minutes = load_catalog().get("duplicate_window_minutes", 60)
+        since = (datetime.now(timezone.utc) - timedelta(minutes=minutes)).isoformat()
+        return self.store.latest_matching(self.suite, since, platforms, application)
+
+    def _show_duplicate(self, user_id: str, channel: str, message_ts: str, same, links: dict | None,
+                        selection: dict | None = None) -> None:
+        """Closes the form with a card; if Slack refuses it, the answer goes in the thread instead."""
+        try:
+            self.slack.update_message(channel, message_ts, f"{same.public_id} was already requested",
+                                      build_duplicate(same, user_id, links, selection))
+        except Exception:
+            log.exception("could not replace form %s", message_ts)
+            text = duplicate_text(same, user_id)
+            if links:
+                shown = [(label, url) for label, url in duplicate_choices(same, links) if label != "Run anyway"]
+                if shown:
+                    text += "\n" + " · ".join(f"<{url}|{label}>" for label, url in shown)
+            self.slack.reply(channel, message_ts, text)
+
+    def _cancel_if_stuck(self, job) -> None:
+        """A run asked to stop that is still going after STOP_SECONDS (a hung test) is cancelled outright."""
+        runner = self._runner_for(job)
+        hard_cancel = getattr(runner, "hard_cancel", None) if runner else None
+        asked = job.cancel_requested_at and datetime.fromisoformat(job.cancel_requested_at)
+        if not (hard_cancel and asked) or (datetime.now(timezone.utc) - asked).total_seconds() < STOP_SECONDS:
+            return
+        try:
+            hard_cancel(job.pipeline_id)
+        except GitLabError as exc:
+            log.warning("job %s hard cancel refused %s", job.id, exc.status)
+
+    def _save_report(self, job, request) -> None:
+        """Best effort: the report is copied here so people without GitLab access can open it."""
+        runner = self._runner_for(job)
+        save = getattr(runner, "save_report", None) if runner else None
+        if not (save and self.reports_dir):
+            return
+        try:
+            save(job.pipeline_id, Path(self.reports_dir) / request.public_id)
+        except Exception:
+            log.exception("request %s report not saved", request.public_id)
+
+    def follow(self, public_id: str, user_id: str, form_ts: str | None = None,
+               progress_url: str | None = None) -> str | None:
+        request = self.store.get_public(public_id)
+        if request is None:
+            return "That request does not exist."
+        if request.status not in ("queued", "running"):
+            return f"{public_id} has already finished. Its result is in the thread."
+        self.store.add_follower(request.id, user_id)
+        if form_ts and self.store.by_form(self.channel, form_ts) is None:
+            try:
+                self.slack.update_message(self.channel, form_ts, f"Following {public_id}",
+                                          build_following(request, user_id, progress_url))
+            except Exception:
+                log.exception("could not replace form %s", form_ts)
+        return None
+
+    def report_details(self, run_id: int) -> list[str] | None:
+        """Request lines for the top of the QualityHub report, as on the Slack summary."""
+        request = self.store.by_run(run_id)
+        if request is None:
+            return None
+        try:
+            requester = self.slack.user_name(request.requester)
+        except Exception:
+            requester = request.requester
+        suite = self.suite
+        app_name = application_label(request.application)
+        platforms = ", ".join(name.title() for name in request.platforms) or suite.platform.title()
+        return [
+            f"{_DOT.get(request.status, '⚪')} {status_label(request.status)} · {app_name} – {suite.test_type_name}"
+            f" · Requested by {requester}",
+            f"Application: {app_name} · Platforms: {platforms}"
+            f" · Coverage: {suite.area_name} · Environment: {suite.environment_name}",
+        ]
+
+    def run_title(self, request) -> str:
+        return _run_title(request)
+
+    def queued_info(self, job_id: int) -> dict | None:
+        job = self.store.job(job_id)
+        if job is None or job.status != "queued":
+            return None
+        request = self.store.get(job.request_id)
+        note = f"Queued · position {self.store.queue_position(job.id, job.pool)}"
+        running = self.store.running_with_pipeline()
+        if running:
+            ahead = self.store.get(running[0].request_id)
+            note += f" · waiting for {ahead.public_id} (started {_clock(ahead.started_at)})"
+        return {"title": f"{request.public_id} · {_run_title(request)}", "note": note,
+                "tests": request.tests, "plan": plan_info(request)}
+
+    def cancel(self, user_id: str, channel: str, message_ts: str) -> str | None:
+        """Returns a message for the user when nothing was cancelled."""
+        request = self.store.by_form(channel, message_ts)
+        if request is None:
+            return "There is no request on this message."
+        if user_id != request.requester:
+            return f"Only <@{request.requester}> can cancel {request.public_id}."
+        jobs = self.store.jobs(request.id)
+        queued = [job for job in jobs if job.status == "queued"]
+        to_stop = [job for job in jobs
+                   if job.status == "running" and job.pipeline_id and not job.cancel_requested_at]
+        if not queued and not to_stop:
+            if any(job.status == "running" and job.cancel_requested_at for job in jobs):
+                return f"{request.public_id} is already stopping."
+            if request.status == "cancelled":
+                return f"{request.public_id} is already cancelled."
+            return f"{request.public_id} has already finished."
+        cancelled_queued = False
+        for job in queued:
+            if self.store.cancel_queued(job.id):
+                log.info("request %s job %s cancelled while queued", request.public_id, job.id)
+                cancelled_queued = True
+        stopped = []
+        refused = []
+        for job in to_stop:
+            runner = self._runner_for(job, web_fallback=True)
+            try:
+                graceful = runner.cancel(job.pipeline_id)
+            except GitLabError as exc:
+                log.info("request %s job %s cancel refused %s", request.public_id, job.id, exc.status)
+                refused.append((job, exc.status))
+                continue
+            log.info("request %s job %s pipeline %s cancel sent", request.public_id, job.id, job.pipeline_id)
+            self.store.mark_cancelling(job.id)
+            stopped.append(graceful)
+        if refused and not stopped:
+            if cancelled_queued:
+                self._refresh_quietly(self.store.get(request.id))
+                self._refresh_queue()
+            return f"Could not cancel {request.public_id}: GitLab answered {refused[-1][1]}."
+        if refused:
+            self._refresh_quietly(self.store.get(request.id))
+            if cancelled_queued:
+                self._refresh_queue()
+            named = " and ".join(f"{job.platform} job" for job, _ in refused)
+            codes = ", ".join(dict.fromkeys(str(code) for _, code in refused))
+            return f"Could not cancel the {named} on {request.public_id}: GitLab answered {codes}."
+        if stopped:
+            self._refresh_quietly(request)
+            graceful = all(stopped)
+            text = (f"Stopping {request.public_id} after the current test. The report follows." if graceful
+                    else f"Cancelling {request.public_id}. The run is stopping.")
+            self.slack.reply(channel, request.reply_ts, text)
+            if cancelled_queued:
+                self._refresh_queue()
+            return None
+        if cancelled_queued:
+            request = self.store.get(request.id)
+            self._refresh(request)
+            if all(job.status == "queued" for job in jobs):
+                text = f"{request.public_id} cancelled before it started."
+            else:
+                named = " and ".join(f"{job.platform} job" for job in queued)
+                text = f"Dropped the queued {named} on {request.public_id}. {status_label(request.status)}."
+            self.slack.reply(channel, request.reply_ts, text)
+            self._refresh_queue()
+            return None
+        if any(job.status == "running" and job.cancel_requested_at for job in jobs):
+            return f"{request.public_id} is already stopping."
+        if request.status == "cancelled":
+            return f"{request.public_id} is already cancelled."
+        return f"{request.public_id} has already finished."
+
+    def _gitlab_failed(self, job, exc: GitLabError) -> None:
+        reason = str(exc)
+        request = self.store.get(job.request_id)
+        if exc.status in _TRANSIENT:
+            outcome = self.store.record_transient_failure(job.id, reason, MAX_TRANSIENT_FAILURES)
+            if outcome != "failed":
+                log.info("request %s job %s transient gitlab %s", request.public_id, job.id, exc.status)
+                return
+        else:
+            self.store.fail(job.id, reason)
+        request = self.store.get(job.request_id)
+        log.info("request %s job %s gitlab failure %s", request.public_id, job.id, exc.status)
+        self._refresh(request)
+        self.slack.reply(
+            request.slack_channel,
+            request.reply_ts,
+            self._outcome_text(request, job, f"<@{request.requester}> {request.public_id} failed. {reason}", reason),
+        )
+
+    def _show_progress(self, job) -> None:
+        """A running job refreshes the card's test counts at most every PROGRESS_SECONDS."""
+        runner = self._runner_for(job)
+        live_counts = getattr(runner, "live_counts", None) if runner else None
+        now = time.monotonic()
+        if not live_counts or now - self._progress_at.get(job.id, now - PROGRESS_SECONDS) < PROGRESS_SECONDS:
+            return
+        self._progress_at[job.id] = now
+        try:
+            counts = live_counts(job.pipeline_id, self.store.get(job.request_id).tests)
+        except Exception:
+            log.warning("job %s progress not read", job.id, exc_info=True)
+            return
+        shown = dict(self._progress.get(job.id) or {})
+        shown.pop("updated", None)
+        if not counts or counts == shown:
+            return
+        self._progress[job.id] = dict(counts, updated=_clock(datetime.now(timezone.utc).isoformat()))
+        self._refresh_quietly(self.store.get(job.request_id))
+
+    def _refresh(self, request) -> None:
+        request = self.store.get(request.id)
+        if request.ai_part == 2:
+            return  # the second run of a split validate has no card
+        jobs = self.store.jobs(request.id)
+        position = None
+        if request.status == "queued" and jobs:
+            position = self.store.queue_position(jobs[0].id, jobs[0].pool)
+        self.slack.update_message(
+            request.slack_channel,
+            request.form_message_ts,
+            summary_text(request),
+            build_summary(request, jobs, queue_position=position,
+                          progress={j.id: self._progress[j.id] for j in jobs if j.id in self._progress}),
+        )
+
+    def _refresh_quietly(self, request) -> None:
+        """The parent message is a summary; a failed update must not hide the result."""
+        try:
+            self._refresh(request)
+        except Exception:
+            log.exception("request %s parent update failed", request.public_id)
+
+    def _refresh_queue(self) -> None:
+        for job in self.store.queued_jobs(self.suite.pool):
+            self._refresh(self.store.get(job.request_id))
+
+    def _validate(self, selection: dict) -> str | None:
+        """Platforms are decided by the form gate. Anything else still has to be the canary."""
+        suite = self.suite
+        expected = {
+            "team": suite.team_id,
+            "environment": suite.environment,
+            "test_type": suite.test_type,
+        }
+        if {key: selection.get(key) for key in expected} != expected or selection.get("application") not in APPLICATIONS:
+            return NOT_CONFIGURED
+        return None

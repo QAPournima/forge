@@ -1,0 +1,11 @@
+kind: pull_request
+number: 43
+repo: example/shop
+key: HAR-220
+url: https://github.com/example/shop/pull/43
+title: Cart total stays visible on the shop
+description: >
+  Keep the cart total visible on the amazon.com shop while headphones are in the cart.
+tags: [amazon, headphones, cart, shop]
+files:
+  - tests/test_amazon_shop_live.py

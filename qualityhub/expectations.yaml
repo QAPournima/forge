@@ -1,0 +1,56 @@
+# One short "Expected" line per canary scenario, shown in the QualityHub report.
+# Public shop
+open_the_store_and_explore_the_home_page: "The store home page shows the search box and the store logo."
+search_for_headphones: "Searching for headphones shows a list of products."
+add_the_first_headphone_to_the_cart: "The first headphone can be added to the cart."
+remove_the_headphone_from_the_cart: "The headphone can be removed from the cart."
+reach_checkout_and_leave_before_payment: "Checkout opens, then the visit leaves before payment. No order is placed."
+the_cart_badge_shows_ninety_nine_items: "The cart badge shows 99 items."
+cancel_a_placed_order: "A signed-in order can be opened and cancelled."
+
+# A scenario missing here simply shows no "Expected" box; test_expectations.py lists the gaps.
+
+# SMS / MMS
+send_sms_twilio_keypad: "SMS sent from the keypad on a Twilio line shows as sent in the conversation."
+send_sms_twilio_conversations_tab: "SMS sent from the Conversations tab on a Twilio line shows as sent."
+send_sms_bandwidth_messages_tab: "SMS sent from the Messages tab on a Bandwidth line shows as sent."
+send_sms_legos_messages_tab: "SMS sent from the Messages tab on a Legos line shows as sent."
+send_mms_twilio_messages_tab: "MMS with an image sent from the Messages tab on a Twilio line shows as sent."
+send_mms_twilio_conversations_tab: "MMS with an image sent from the Conversations tab on a Twilio line shows as sent."
+send_mms_bandwidth_messages_tab: "MMS with an image sent from the Messages tab on a Bandwidth line shows as sent."
+send_mms_legos_messages_tab: "MMS with an image sent from the Messages tab on a Legos line shows as sent."
+send_sms_invalid_destination_error: "SMS to an invalid number shows the invalid-destination error, not \"sent\"."
+send_mms_invalid_destination_error: "MMS to an invalid number shows the invalid-destination error, not \"sent\"."
+mms_invalid_attachment_error: "Attaching a file type MMS doesn't allow shows the frontend validation error."
+sms_template_crud: "SMS template can be created, edited and deleted from the composer's template picker."
+
+# Group messages
+send_group_message_twilio_keypad: "Group message sent from the keypad reaches the group conversation."
+send_group_message_twilio_messages_tab: "Group message sent from the Messages tab reaches the group conversation."
+send_group_message_twilio_conversations_tab: "Group message sent from the Conversations tab reaches the group conversation."
+group_creation_reduced_view: "Group creation works in the reduced (narrow) view."
+group_creation_breakpoint_staleness: "Resizing to narrow while a group is being created still opens the new thread correctly."
+
+# WhatsApp
+send_whatsapp_keypad: "WhatsApp message from the keypad is sent (free-form in the 24-hour window, template outside it)."
+send_whatsapp_messages_tab: "WhatsApp message from the Messages tab is sent."
+send_whatsapp_conversations_tab: "WhatsApp message from the Conversations tab is sent."
+send_whatsapp_template: "Approved WhatsApp template is sent and shows in the conversation."
+send_whatsapp_document: "PDF is sent on WhatsApp and shows delivered."
+send_whatsapp_invalid_destination_error: "WhatsApp message to an invalid number shows the invalid-destination error."
+send_whatsapp_content_policy_error: "Text that breaks content policy is rejected by the carrier and the error is shown on the message."
+whatsapp_content_rejected_error: "A file that passes frontend checks but is rejected by the channel after sending shows the rejection error."
+whatsapp_audio_caption_split: "Audio with a caption is sent as two messages: audio first, then the caption."
+whatsapp_audio_caption_split_failure: "When the audio half fails, the caption text is never sent."
+whatsapp_template_conditional_enablement: "Window closed: free text is locked and only templates are offered. Window open: free text works with no forced template."
+whatsapp_username_only_contact: "A username-only WhatsApp contact is clearly shown as such, and sending to it stays blocked."
+
+# UI
+message_bubble_channel_icon_sms: "The SMS icon and label show under inbound and outbound bubbles."
+message_bubble_channel_icon_mms: "The MMS icon and label show under inbound and outbound bubbles."
+message_bubble_channel_icon_whatsapp: "The WhatsApp icon and label show under inbound and outbound bubbles."
+inbox_settings_category_visibility_sms: "Unchecking SMS in Settings > Inbox settings hides its chip in the Messages tab; re-checking brings it back."
+inbox_settings_category_visibility_whatsapp: "Unchecking WhatsApp in Settings > Inbox settings hides its chip in the Messages tab; re-checking brings it back."
+messages_tab_filters_ui: "Each Messages tab category chip can be clicked and the list scrolls; nothing freezes."
+ui_layout_correctness_sms: "SMS view: the category chip row and message bubbles don't overflow their containers."
+ui_layout_correctness_whatsapp: "WhatsApp view: the category chip row and message bubbles don't overflow their containers."
