@@ -1,4 +1,358 @@
-# Demo catalog for the public shop check. Company scenario files stay off this repo.
+# Scenario catalog: one entry per tests/**/test_*_live.py (checked by tests/ticket_ci/test_catalog.py).
+# id            stable id (the test file name without test_ and _live)
+# code_paths    "repo:glob" (repo = hydra | messaging-extension | messaging), fnmatch style, matched by catalog.match_paths
+# confidence    low = code_paths are best-effort guesses, review before trusting regression selection
+# smoke         core flows run on every ticket (login, send SMS, send WhatsApp, Overview WhatsApp templates)
+# needs         test-data kinds from test-data/staging.yaml
+version: 1
+scenarios:
+- id: login
+  app: storefront
+  title: Agent logs in and onboarding reaches the inbox
+  test: tests/test_login_live.py
+  tags: [login, auth]
+  code_paths: []
+  needs: [sms_agent]
+  smoke: true
+  confidence: low
+- id: login_selectors
+  app: storefront
+  title: Staging login page exposes the expected selectors (no credentials)
+  test: tests/test_login_selectors_live.py
+  tags: [login, selectors]
+  code_paths: []
+  needs: []
+  smoke: false
+  confidence: low
+- id: send_sms
+  app: storefront
+  title: Agent sends an SMS on the Twilio line
+  test: tests/test_send_sms_live.py
+  tags: [sms, compose, send, twilio]
+  code_paths: ['hydra:apps/aw-web/components/pages/inbox/inbox-conversations/conversation-details/components/conversation-message-form/**', 'messaging:packages/messaging/application/message/send-message/**',
+    'messaging:packages/messaging/application/message/send-message-native-consumer/**']
+  needs: [sms_agent]
+  smoke: true
+  confidence: high
+- id: send_sms_bandwidth
+  app: storefront
+  title: Agent sends an SMS on the Bandwidth line
+  test: tests/test_send_sms_bandwidth_live.py
+  tags: [sms, send, bandwidth]
+  code_paths: ['hydra:apps/aw-web/components/pages/inbox/inbox-conversations/conversation-details/components/conversation-message-form/**', 'messaging:packages/messaging/application/message/send-message/**',
+    'messaging:packages/messaging/application/message/send-message-native-consumer/**', 'messaging:packages/messaging/application/message/bandwidth-update-message-status/**']
+  needs: [sms_agent]
+  smoke: false
+  confidence: high
+- id: send_sms_from_conversations_tab
+  app: storefront
+  title: SMS sent from the Conversations tab
+  test: tests/test_send_sms_from_conversations_tab_live.py
+  tags: [sms, send, conversations-tab]
+  code_paths: ['hydra:apps/aw-web/components/pages/inbox/inbox-conversations/conversation-details/components/conversation-message-form/**', 'hydra:apps/aw-web/components/pages/inbox/inbox-conversations/conversations-list/**',
+    'messaging:packages/messaging/application/message/send-message/**', 'messaging:packages/messaging/application/message/send-message-native-consumer/**']
+  needs: [sms_agent]
+  smoke: false
+  confidence: high
+- id: send_sms_legos
+  app: storefront
+  title: SMS sent on the Legos carrier (skipped until target exists)
+  test: tests/test_send_sms_legos_live.py
+  tags: [sms, send, legos]
+  code_paths: ['hydra:apps/aw-web/components/pages/inbox/inbox-conversations/conversation-details/components/conversation-message-form/**', 'messaging:packages/messaging/application/message/send-message/**',
+    'messaging:packages/messaging/application/message/send-message-native-consumer/**', 'messaging:packages/messaging/application/message/legos-receive-message/**', 'messaging:packages/messaging/application/message/legos-update-message-status/**',
+    'messaging:packages/messaging/infrastructure/carriers/legos-provider/**']
+  needs: [sms_agent]
+  smoke: false
+  confidence: high
+- id: send_sms_invalid_destination_error
+  app: storefront
+  title: SMS to an invalid number surfaces the carrier error
+  test: tests/test_send_sms_invalid_destination_error_live.py
+  tags: [sms, error, invalid-destination]
+  code_paths: ['hydra:packages/aw-ui/src/components/MessageBubbleV2/**', 'messaging:packages/messaging/application/message/send-message/**', 'messaging:packages/messaging/application/message/send-message-native-consumer/**']
+  needs: [sms_agent]
+  smoke: false
+  confidence: low
+- id: send_mms
+  app: storefront
+  title: Agent sends an MMS on the Twilio line
+  test: tests/test_send_mms_live.py
+  tags: [mms, attachment, send, twilio]
+  code_paths: ['hydra:apps/aw-web/components/pages/inbox/inbox-conversations/conversation-details/components/conversation-message-form/**', 'hydra:apps/aw-web/components/pages/inbox/inbox-conversations/conversation-details/components/conversation-message-form-file-upload/**',
+    'messaging:packages/messaging/application/message/send-message/**', 'messaging:packages/messaging/application/message/send-message-native-consumer/**', 'messaging:packages/messaging/services/media/**',
+    'messaging:packages/messaging/application/message/generate-messaging-media-urls/**']
+  needs: [sms_agent]
+  smoke: false
+  confidence: high
+- id: send_mms_bandwidth
+  app: storefront
+  title: Agent sends an MMS on the Bandwidth line
+  test: tests/test_send_mms_bandwidth_live.py
+  tags: [mms, send, bandwidth]
+  code_paths: ['hydra:apps/aw-web/components/pages/inbox/inbox-conversations/conversation-details/components/conversation-message-form/**', 'hydra:apps/aw-web/components/pages/inbox/inbox-conversations/conversation-details/components/conversation-message-form-file-upload/**',
+    'messaging:packages/messaging/application/message/send-message/**', 'messaging:packages/messaging/application/message/send-message-native-consumer/**', 'messaging:packages/messaging/services/media/**',
+    'messaging:packages/messaging/application/message/generate-messaging-media-urls/**']
+  needs: [sms_agent]
+  smoke: false
+  confidence: high
+- id: send_mms_from_conversations_tab
+  app: storefront
+  title: MMS sent from the Conversations tab
+  test: tests/test_send_mms_from_conversations_tab_live.py
+  tags: [mms, send, conversations-tab]
+  code_paths: ['hydra:apps/aw-web/components/pages/inbox/inbox-conversations/conversation-details/components/conversation-message-form/**', 'hydra:apps/aw-web/components/pages/inbox/inbox-conversations/conversation-details/components/conversation-message-form-file-upload/**',
+    'hydra:apps/aw-web/components/pages/inbox/inbox-conversations/conversations-list/**', 'messaging:packages/messaging/application/message/send-message/**', 'messaging:packages/messaging/application/message/send-message-native-consumer/**']
+  needs: [sms_agent]
+  smoke: false
+  confidence: high
+- id: send_mms_legos
+  app: storefront
+  title: MMS sent on the Legos carrier (skipped until target exists)
+  test: tests/test_send_mms_legos_live.py
+  tags: [mms, send, legos]
+  code_paths: ['hydra:apps/aw-web/components/pages/inbox/inbox-conversations/conversation-details/components/conversation-message-form/**', 'hydra:apps/aw-web/components/pages/inbox/inbox-conversations/conversation-details/components/conversation-message-form-file-upload/**',
+    'messaging:packages/messaging/application/message/send-message/**', 'messaging:packages/messaging/application/message/send-message-native-consumer/**', 'messaging:packages/messaging/application/message/legos-receive-message/**',
+    'messaging:packages/messaging/application/message/legos-update-message-status/**', 'messaging:packages/messaging/infrastructure/carriers/legos-provider/**']
+  needs: [sms_agent]
+  smoke: false
+  confidence: high
+- id: send_mms_invalid_destination_error
+  app: storefront
+  title: MMS to an invalid number surfaces the carrier error
+  test: tests/test_send_mms_invalid_destination_error_live.py
+  tags: [mms, error, invalid-destination]
+  code_paths: ['hydra:packages/aw-ui/src/components/MessageBubbleV2/**', 'messaging:packages/messaging/application/message/send-message/**', 'messaging:packages/messaging/application/message/send-message-native-consumer/**']
+  needs: [sms_agent]
+  smoke: false
+  confidence: low
+- id: mms_invalid_attachment_error
+  app: storefront
+  title: Attaching an unsupported file type to an MMS is rejected
+  test: tests/test_mms_invalid_attachment_error_live.py
+  tags: [mms, attachment, error, validation]
+  code_paths: ['hydra:apps/aw-web/components/pages/inbox/inbox-conversations/conversation-details/components/conversation-message-form-file-upload/**', 'hydra:apps/aw-web/components/pages/inbox/inbox-conversations/conversation-details/components/conversation-message-form/**']
+  needs: [sms_agent]
+  smoke: false
+  confidence: high
+- id: send_group_message
+  app: storefront
+  title: Agent creates a group and sends a group message
+  test: tests/test_send_group_message_live.py
+  tags: [group, sms, send]
+  code_paths: ['hydra:apps/aw-web/components/shared/group-messaging/**', 'messaging:packages/messaging/application/group-messaging/**']
+  needs: [sms_agent]
+  smoke: false
+  confidence: high
+- id: send_group_message_from_conversations_tab
+  app: storefront
+  title: Group message sent from the Conversations tab
+  test: tests/test_send_group_message_from_conversations_tab_live.py
+  tags: [group, send, conversations-tab]
+  code_paths: ['hydra:apps/aw-web/components/shared/group-messaging/**', 'hydra:apps/aw-web/components/pages/inbox/inbox-conversations/conversations-list/**', 'messaging:packages/messaging/application/group-messaging/**']
+  needs: [sms_agent]
+  smoke: false
+  confidence: high
+- id: send_group_message_from_messages_tab
+  app: storefront
+  title: Group message sent from the Messages tab search
+  test: tests/test_send_group_message_from_messages_tab_live.py
+  tags: [group, send, messages-tab]
+  code_paths: ['hydra:apps/aw-web/components/shared/group-messaging/**', 'hydra:apps/aw-web/components/pages/inbox/inbox-messages/**', 'messaging:packages/messaging/application/group-messaging/**']
+  needs: [sms_agent]
+  smoke: false
+  confidence: high
+- id: group_creation_reduced_view
+  app: storefront
+  title: Group creation works in a reduced (narrow) viewport
+  test: tests/test_group_creation_reduced_view_live.py
+  tags: [group, creation, responsive]
+  code_paths: ['hydra:apps/aw-web/components/shared/group-messaging/**']
+  needs: [sms_agent]
+  smoke: false
+  confidence: high
+- id: send_whatsapp
+  app: storefront
+  title: Agent sends a WhatsApp message
+  test: tests/test_send_whatsapp_live.py
+  tags: [whatsapp, send]
+  code_paths: ['hydra:apps/aw-web/components/pages/inbox/inbox-conversations/conversation-details/components/conversation-message-form/**', 'hydra:apps/aw-web/components/pages/inbox/inbox-conversations/conversation-details/components/whatsapp/**',
+    'messaging:packages/messaging/application/whatsapp/**']
+  needs: [whatsapp_line]
+  smoke: true
+  confidence: high
+- id: send_whatsapp_from_conversations_tab
+  app: storefront
+  title: WhatsApp sent from the Conversations tab
+  test: tests/test_send_whatsapp_from_conversations_tab_live.py
+  tags: [whatsapp, send, conversations-tab]
+  code_paths: ['hydra:apps/aw-web/components/pages/inbox/inbox-conversations/conversation-details/components/conversation-message-form/**', 'hydra:apps/aw-web/components/pages/inbox/inbox-conversations/conversations-list/**',
+    'messaging:packages/messaging/application/whatsapp/**']
+  needs: [whatsapp_line]
+  smoke: false
+  confidence: high
+- id: send_whatsapp_from_messages_tab
+  app: storefront
+  title: WhatsApp sent from the Messages tab search
+  test: tests/test_send_whatsapp_from_messages_tab_live.py
+  tags: [whatsapp, send, messages-tab]
+  code_paths: ['hydra:apps/aw-web/components/pages/inbox/inbox-conversations/conversation-details/components/conversation-message-form/**', 'hydra:apps/aw-web/components/pages/inbox/inbox-messages/**',
+    'messaging:packages/messaging/application/whatsapp/**']
+  needs: [whatsapp_line]
+  smoke: false
+  confidence: high
+- id: send_whatsapp_document
+  app: storefront
+  title: Agent sends a WhatsApp document attachment
+  test: tests/test_send_whatsapp_document_live.py
+  tags: [whatsapp, attachment, document]
+  code_paths: ['hydra:apps/aw-web/components/pages/inbox/inbox-conversations/conversation-details/components/conversation-message-form/**', 'hydra:apps/aw-web/components/pages/inbox/inbox-conversations/conversation-details/components/conversation-message-form-file-upload/**',
+    'messaging:packages/messaging/application/whatsapp/**', 'messaging:packages/messaging/services/media/**', 'messaging:packages/messaging/application/message/generate-messaging-media-urls/**']
+  needs: [whatsapp_line]
+  smoke: false
+  confidence: high
+- id: send_whatsapp_template
+  app: storefront
+  title: Agent sends a WhatsApp template via the composer template icon
+  test: tests/test_send_whatsapp_template_live.py
+  tags: [whatsapp, template, send]
+  code_paths: ['hydra:apps/aw-web/components/pages/inbox/inbox-conversations/conversation-details/components/TemplateSelector/**', 'hydra:apps/aw-web/components/pages/inbox/inbox-conversations/conversation-details/components/whatsapp/**',
+    'messaging:packages/messaging/application/whatsapp/**']
+  needs: [whatsapp_line]
+  smoke: false
+  confidence: high
+- id: send_whatsapp_invalid_destination_error
+  app: storefront
+  title: WhatsApp to an invalid number surfaces the carrier error
+  test: tests/test_send_whatsapp_invalid_destination_error_live.py
+  tags: [whatsapp, error, invalid-destination]
+  code_paths: ['hydra:packages/aw-ui/src/components/MessageBubbleV2/**', 'messaging:packages/messaging/application/whatsapp/**']
+  needs: [whatsapp_line]
+  smoke: false
+  confidence: low
+- id: send_whatsapp_content_policy_error
+  app: storefront
+  title: WhatsApp policy-violating content is rejected
+  test: tests/test_send_whatsapp_content_policy_error_live.py
+  tags: [whatsapp, error, content-policy]
+  code_paths: ['hydra:packages/aw-ui/src/components/MessageBubbleV2/**', 'messaging:packages/messaging/application/whatsapp/**']
+  needs: [whatsapp_line]
+  smoke: false
+  confidence: low
+- id: whatsapp_content_rejected_error
+  app: storefront
+  title: WhatsApp video rejected at channel level shows not-sent
+  test: tests/test_whatsapp_content_rejected_error_live.py
+  tags: [whatsapp, error, attachment, video]
+  code_paths: ['hydra:apps/aw-web/components/pages/inbox/inbox-conversations/conversation-details/components/conversation-message-form-file-upload/**', 'hydra:packages/aw-ui/src/components/MessageBubbleV2/**',
+    'messaging:packages/messaging/application/whatsapp/**']
+  needs: [whatsapp_line]
+  smoke: false
+  confidence: low
+- id: whatsapp_audio_caption_split
+  app: storefront
+  title: WhatsApp audio plus caption renders as two separate messages
+  test: tests/test_whatsapp_audio_caption_split_live.py
+  tags: [whatsapp, audio, caption]
+  code_paths: ['hydra:apps/aw-web/components/pages/inbox/inbox-conversations/conversation-details/components/conversation-message-form/**', 'hydra:apps/aw-web/components/pages/inbox/inbox-conversations/conversation-details/components/conversation-message-form-file-upload/**',
+    'messaging:packages/messaging/application/whatsapp/**']
+  needs: [whatsapp_line]
+  smoke: false
+  confidence: high
+- id: whatsapp_audio_caption_split_failure
+  app: storefront
+  title: If the WhatsApp audio half fails, the caption is never sent
+  test: tests/test_whatsapp_audio_caption_split_failure_live.py
+  tags: [whatsapp, audio, caption, error]
+  code_paths: ['hydra:apps/aw-web/components/pages/inbox/inbox-conversations/conversation-details/components/conversation-message-form/**', 'hydra:apps/aw-web/components/pages/inbox/inbox-conversations/conversation-details/components/conversation-message-form-file-upload/**',
+    'messaging:packages/messaging/application/whatsapp/**']
+  needs: [whatsapp_line]
+  smoke: false
+  confidence: high
+- id: whatsapp_template_conditional_enablement
+  app: storefront
+  title: Composer enablement matches the WhatsApp service-window state
+  test: tests/test_whatsapp_template_conditional_enablement_live.py
+  tags: [whatsapp, template, service-window, composer]
+  code_paths: ['hydra:apps/aw-web/components/pages/inbox/inbox-conversations/conversation-details/components/conversation-message-form/**', 'hydra:apps/aw-web/components/pages/inbox/inbox-conversations/conversation-details/components/whatsapp/**',
+    'hydra:apps/aw-web/components/pages/inbox/inbox-conversations/conversation-details/components/TemplateSelector/**']
+  needs: [whatsapp_line]
+  smoke: false
+  confidence: high
+- id: whatsapp_username_only_contact
+  app: storefront
+  title: Outbound send is blocked for a username-only WhatsApp contact
+  test: tests/test_whatsapp_username_only_contact_live.py
+  tags: [whatsapp, username, contact]
+  code_paths: ['hydra:apps/aw-web/components/shared/whatsapp-usernames-messaging/**', 'messaging:packages/messaging/application/whatsapp-user/**', 'hydra:apps/aw-web/components/pages/inbox/inbox-conversations/conversation-details/components/conversation-message-form/**']
+  needs: [whatsapp_line]
+  smoke: false
+  confidence: high
+- id: sms_template_crud
+  app: storefront
+  title: Create, edit and delete an SMS/MMS template from the picker
+  test: tests/test_sms_template_crud_live.py
+  tags: [template, crud, sms]
+  code_paths: ['hydra:apps/aw-web/components/pages/inbox/inbox-conversations/conversation-details/components/TemplateSelector/**', 'messaging:packages/messaging/application/agent-template/**']
+  needs: [sms_agent]
+  smoke: false
+  confidence: high
+- id: inbox_settings_category_visibility
+  app: storefront
+  title: Settings > Inbox settings category visibility toggles
+  test: tests/test_inbox_settings_category_visibility_live.py
+  tags: [settings, inbox, category]
+  code_paths: ['hydra:apps/aw-web/components/pages/settings/inbox/**']
+  needs: [whatsapp_line]
+  smoke: false
+  confidence: high
+- id: message_bubble_channel_icon
+  app: storefront
+  title: Message bubble shows the right channel icon and label
+  test: tests/test_message_bubble_channel_icon_live.py
+  tags: [message-bubble, channel-icon, ui]
+  code_paths: ['hydra:packages/aw-ui/src/components/MessageBubbleV2/**']
+  needs: [whatsapp_line]
+  smoke: false
+  confidence: high
+- id: messages_tab_filters_ui
+  app: storefront
+  title: Messages tab filters and categories behave correctly
+  test: tests/test_messages_tab_filters_ui_live.py
+  tags: [messages-tab, filters, ui]
+  code_paths: ['hydra:apps/aw-web/components/pages/inbox/inbox-messages/**']
+  needs: [whatsapp_line]
+  smoke: false
+  confidence: high
+- id: ui_layout_correctness
+  app: storefront
+  title: 'Inbox layout geometry: chip row and panels do not overflow'
+  test: tests/test_ui_layout_correctness_live.py
+  tags: [layout, ui]
+  code_paths: ['hydra:apps/aw-web/components/pages/inbox/inbox-messages/**', 'hydra:apps/aw-web/components/pages/inbox/inbox-conversations/conversations-list/**']
+  needs: [whatsapp_line]
+  smoke: false
+  confidence: low
+- id: aima_connect_number
+  app: overview
+  title: 'AI Messaging agent Connect number: draft, validation, publish'
+  test: tests/overview/test_aima_connect_number_live.py
+  tags: [aima, connect-number, draft]
+  code_paths: ['messaging-extension:apps/messaging-ai-extension/src/pages/MessagingAgentDetailsPage/components/ConnectNumber/**']
+  needs: [overview_admin, aima]
+  smoke: false
+  confidence: high
+  requires_env: AIMA_TESTS
+- id: whatsapp_template_crud
+  app: overview
+  title: 'Overview WhatsApp templates: create, list and delete'
+  test: tests/overview/test_whatsapp_template_crud_live.py
+  tags: [whatsapp, template, crud, overview]
+  code_paths: ['messaging-extension:apps/messaging-extension/src/components/ListTemplates/**', 'messaging-extension:apps/messaging-extension/src/pages/TemplateBuilderPage/**', 'messaging-extension:apps/messaging-extension/src/components/TemplateConfigurationPage/**',
+    'messaging:packages/messaging/application/agent-template/**']
+  needs: [overview_admin]
+  smoke: true
+  confidence: high
 - id: amazon_shop
   app: storefront
   title: 'Public shop visit: open the store, find headphones, use the cart, leave before payment'

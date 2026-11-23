@@ -1,0 +1,44 @@
+{
+  "ticket_key": "MES-5291",
+  "ticket_title": "Legos webhook carries a synthetic message ID",
+  "stage": "staging",
+  "app": "backend",
+  "build": "b1f821b",
+  "tested_on": "API",
+  "date": "2026-10-05",
+  "acs": [
+    {
+      "ac_id": "AC1",
+      "title": "Webhook data.id is the real message id",
+      "status": "pass",
+      "actual": "data.id matches the id returned by the send",
+      "evidence": [
+        {
+          "path": "",
+          "caption": "message.status_updated payload",
+          "kind": "text",
+          "text": "{\"data\": {\"id\": \"5f0c...\"}}"
+        }
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "severity": "observation",
+      "title": "Override also applies to native sends on Public API lines",
+      "where": "updateMessageStatus",
+      "steps": [
+        "Send from Storefront on a Public-API-configured Legos line",
+        "Wait for the DLR"
+      ],
+      "expected": "data.id is the QualityHub id",
+      "actual": "data.id is the Jasmin id",
+      "why": "Matches Bandwidth today; confirm intended",
+      "fix": "Confirm with reviewer",
+      "evidence": []
+    }
+  ],
+  "probes": [],
+  "videos": [],
+  "mr_url": ""
+}

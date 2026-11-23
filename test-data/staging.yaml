@@ -1,0 +1,70 @@
+# Staging test data for ticket-driven CI. Non-secret ids only.
+#
+# Credentials are NEVER stored here. Each account's `label` maps to two CI/env
+# variables:  TD_<LABEL>_EMAIL  and  TD_<LABEL>_PASSWORD
+#   SMS_AGENT_1 -> TD_SMS_AGENT_1_EMAIL / TD_SMS_AGENT_1_PASSWORD
+#   WA_AGENT_1  -> TD_WA_AGENT_1_EMAIL  / TD_WA_AGENT_1_PASSWORD
+# The old AGENT_<agent_id>_EMAIL / _PASSWORD names (see .env.example) stay in use
+# for the scheduled canary for now; ticket-driven CI uses the TD_* names.
+#
+# Known kinds: sms_agent, overview_admin, whatsapp_line, settings_hub_admin, backend_api, aima, multi_waba
+# Source of the ids: src/frontend_test/targets.py (company/line/agent ids).
+version: 1
+# Fixed staging app URLs. Settings Hub is listed but skipped for now (SSO login).
+urls:
+  storefront: https://app.example.com
+  overview: https://console.example.com
+  settings_hub: TODO  # fixed staging URL to be added; tests skipped while login is SSO
+accounts:
+  - label: SMS_AGENT_1
+    kind: [sms_agent, overview_admin]
+    agent_id: 46667
+    company_id: 509            # Twilio company
+    lines:
+      - {id: 32565, number: "+15550001005", country: US, channels: [sms, mms, group], carrier: twilio}
+  - label: WA_AGENT_1
+    kind: [whatsapp_line, sms_agent, overview_admin, aima]   # AI Messaging (AIMA) toggle is on its WhatsApp line
+    agent_id: 289335           # only agent with a WhatsApp line on staging
+    company_id: 206650         # Bandwidth company
+    lines:
+      - {id: 49459, number: "+15550001006", country: CA, channels: [sms, mms], carrier: bandwidth}
+      - {id: 48366, number: "+15550001007", country: US, channels: [whatsapp], carrier: whatsapp}
+  - label: MULTI_WABA_AGENT_1
+    kind: [multi_waba, whatsapp_line, overview_admin]   # multi_waba_enabled flag on; the two lines are on different WABAs
+    agent_id: 372164
+    company_id: 220239
+    lines:
+      - {id: 52410, number: "+15550001013", country: CO, channels: [whatsapp], carrier: whatsapp}
+      - {id: 49885, number: "+15550001014", country: AR, channels: [whatsapp], carrier: whatsapp}
+# Inbound + outbound: send between the two companies' lines (SMS_AGENT_1 US <-> WA_AGENT_1 CA).
+sms_routing:
+  cross_country_allowed: [[US, CA]]   # US<->US, CA<->CA, US<->CA, CA<->US
+  other_countries: same_country_only  # e.g. FR -> FR only
+whatsapp_external_number: "+15550001008"   # UK test phone (AutoResponder); keep this one
+# UI tests pick a WhatsApp template from the list (or create/delete their own);
+# only the Backend Test uses a fixed id (CI variable TEMPLATE_ID_B64).
+templates: []
+# Backend Test (Backend_Test) data. Names only; values are masked CI
+# variables (short ones held as <NAME>_B64). Present here = backend_api kind available.
+backend_api:
+  vars:
+    - STAGING_PUBLIC_API_BASE_URL
+    - STAGING_PUBLIC_API_ID
+    - STAGING_PUBLIC_API_TOKEN
+    - STAGING_GRAPHQL_ENDPOINT
+    - STAGING_TWILIO_COMPANY_ID
+    - STAGING_TWILIO_LINE_ID
+    - STAGING_TWILIO_TEST_DESTINATION_NUMBER
+    - STAGING_BANDWIDTH_COMPANY_ID
+    - STAGING_BANDWIDTH_LINE_ID
+    - STAGING_BANDWIDTH_TEST_DESTINATION_NUMBER
+    - STAGING_BANDWIDTH_OUTBOUND_DESTINATION_NUMBER   # outbound sends from the Bandwidth line
+    - STAGING_LEGOS_COMPANY_ID
+    - STAGING_LEGOS_LINE_ID
+    - STAGING_TEST_DESTINATION_NUMBER
+    - STAGING_TEMPLATE_ID_WITH_VARIABLE   # 1362 test_staging_canary, {{1}} = execution id
+    - STAGING_TEMPLATE_ID_NO_VARIABLE     # 1291 test_emoji, no variable
+    - WEBHOOK_RECEIVER_UUID
+conversations:
+  # Id lives in a CI variable, not here: WHATSAPP_USERNAME_ONLY_CONVERSATION_ID
+  - {id_var: WHATSAPP_USERNAME_ONLY_CONVERSATION_ID, channel: whatsapp_username, account: WA_AGENT_1}

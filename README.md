@@ -4,16 +4,23 @@ Open-source agentic engineering platform. From idea to production-ready software
 
 FORGE turns a requirement into a PRD, tickets, a pull request, QA, a bug fix, and a retest. The Slack commands stay `qualityhub`, `qualityhub validate`, `qualityhub develop`, and `qualityhub specify`.
 
-Portfolio: [qapournima.github.io/qualityhub](https://qapournima.github.io/qualityhub/)
+Portfolio: [qapournima.github.io/forge](https://qapournima.github.io/forge/)
 
 Start a test run from chat. Ask for a ticket or a pull request and FORGE reads that tracker and that Git host, matches the catalog, and runs the tests.
 
 The demo needs no real Jira, GitHub, GitLab, or Azure account. Replace the values in `.env` when you want your own. The same commands keep working.
 
+The app in `forge/` calls the other projects in this repo:
+
+- `src/` and `tests/` are the canary. Playwright checks and the ticket planner live here. `CANARY_DIR` is this repository.
+- `cdo-agent/` investigates a bug, drafts the fix, and opens the merge request. Copy `cdo-agent/config/profile.example.yaml` to `config/profile.yaml` and fill in your own tracker and chat ids. Tokens stay in `.env`.
+- `native-mobile-flow/` is the phone path: catalog rows, the agent, and the safety check.
+- `canary.env.example` lists the canary account variables. Leave them empty for the public shop check.
+
 ## Demo
 
 ```bash
-cd qualityhub
+cd forge
 python3.11 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
 cp .env.example .env
@@ -125,7 +132,7 @@ The process has to stay running. It polls the channel every `WATCH_SECONDS` (5) 
 On a server:
 
 ```bash
-set -a && . /opt/qualityhub/.env && set +a
+set -a && . /opt/forge/.env && set +a
 export PYTHONPATH=src
 exec .venv/bin/python -m ondemand.cli serve
 ```
@@ -161,7 +168,7 @@ shows as "Not configured yet". Production is rejected.
 ## Run it
 
 ```bash
-cd qualityhub
+cd forge
 python3.12 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
 cp .env.example .env          # fill in the Slack token, channel, RUN_SECRET and CANARY_DIR

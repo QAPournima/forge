@@ -1,0 +1,122 @@
+# Shared settings (committed). Personal settings live in config/profile.yaml.
+models:                  # tier per step; plan, investigate_deep and rework_text fall back to investigate/rework if missing
+  slack_intake: {model: claude-haiku-4-5-20251001}
+  classify: {model: claude-haiku-4-5-20251001}
+  reply_intent: {model: claude-haiku-4-5-20251001}   # reads a free-text reply: change / question / ack / other
+  plan: {model: claude-sonnet-5-5, effort: medium}
+  investigate: {model: claude-sonnet-5-5, effort: high}
+  investigate_deep: {model: claude-opus-5-5, effort: high}   # only with an escalation reason (see routing.py)
+  rework_text: {model: claude-sonnet-5-5, effort: low}
+  answer: {model: claude-sonnet-5-5, effort: low}           # answers a `question:` in a draft thread (read-only, draft untouched)
+  rework: {model: claude-sonnet-5-5, effort: medium}
+  task_plan: {model: claude-sonnet-5-5, effort: medium}     # ad-hoc tasks: plan and kind
+  task_work: {model: claude-sonnet-5-5, effort: high}       # ad-hoc tasks: do the plan, draft the reply
+  task_rework: {model: claude-sonnet-5-5, effort: low}      # ad-hoc tasks: `change:` on a draft or a one-off check
+  fix_plan: {model: claude-sonnet-5-5, effort: medium}      # Phase 2: the fix plan
+  fix: {model: claude-sonnet-5-5, effort: high}             # Phase 2: write the fix and its tests
+  fix_deep: {model: claude-opus-5-5, effort: high}          # Phase 2: only for a listed risk (migration, auth, data change)
+  fix_rework: {model: claude-sonnet-5-5, effort: medium}    # Phase 2: `change:` on a fix
+  canary_promote: {model: claude-sonnet-5-5, effort: medium}   # Phase 2: turn the check into a permanent canary scenario
+daily_spending_cap: 20   # USD per day (the older name daily_cap_usd still works)
+step_caps_usd:           # most one Claude call may spend per step; each call gets min(this, what is left today)
+  classify: 0.10
+  reply_intent: 0.05
+  slack_intake: 0.15
+  plan: 1
+  investigate: 4
+  investigate_deep: 7
+  rework_text: 0.30
+  answer: 0.5
+  rework: 1.5
+  task_plan: 1
+  task_work: 3
+  task_rework: 1
+  fix_plan: 1
+  fix: 6
+  fix_deep: 7
+  fix_rework: 2
+  canary_promote: 2
+slack_interval_hours: 2   # hours between channel reads that need the claude.ai connector (Claude call)
+slack_direct_interval_hours: 0.5   # same, when the bot reads every channel with its own token (free; 0.5 = every run)
+idle_hours: 3            # working hours (the profile schedule) without a reply before a plan, draft or task thread is left alone
+ack_watch_hours: 3       # working hours a thread is still watched after "looks good" or a thumbs-up, then it is left alone
+                         # (`wake <KEY>` in the review channel picks it up again)
+daily_status_time: "08:00"   # HH:MM local: first run at/after this posts the daily CDO / support status once (no Claude call)
+max_failures: 3
+max_parallel: 3          # fresh investigations at the same time per run (1 = one after another, max 5)
+watch_days: 3          # Phase 3
+review_comment_watch_days: 3   # days to keep taking review replies; the default for tasks.followup_days.
+                               # A future MR review-comment watch will use it too (NOT implemented yet).
+connectors:            # claude.ai connector tool-name prefixes (check yours with /mcp in claude)
+  atlassian: mcp__claude_ai_Atlassian_Rovo_2
+  datadog: mcp__claude_ai_Datadog
+  slack: mcp__claude_ai_Slack
+repos: [messaging, hydra, conversation-service, internal-api, messaging-ai-agent, messaging-extension]
+validation:                       # Phase 3: rerun the person's canary check on preview and staging
+  canary_root: ~/Documents/Messaging-dev/Frontend_Test
+  max_wait_hours: 48              # tell the person if an MR, pipeline or staging deploy takes longer
+  check_timeout_minutes: 15
+  auto_watch: false               # true = approved code-fix tickets are watched on their own (turn on after the first live dry run)
+  projects:
+    hydra:
+      path: example/group/app
+      preview_marker: Airbot Preview          # MR comment that holds the preview URL
+      preview_hosts: ['^[a-z0-9-]+--preview\.example\.com$']
+      staging_job: 'deploy-aw-web-staging: [/storefront]'
+      staging_url: https://app.example.com
+    messaging:
+      path: example/group/service
+      preview_marker: null                    # backend: no preview, straight to staging
+      preview_hosts: []
+      staging_job: 'deploy-staging: [us-west-2, pdx]'
+      staging_url: ''
+
+tasks:                            # ad-hoc `task:` asks from your review channel
+  staging_url: https://app.example.com   # CANARY_BASE_URL for the checks a task runs
+  followup_days: 3                # (default: review_comment_watch_days) a drafted task takes `change:` replies this long, then closes
+
+phase2:                           # the bot fixes the bug and drafts the MR (docs/superpowers/specs/2026-10-08-phase2-fix-and-mr-design.md)
+  enabled: false                  # OFF. Switch on only after the prerequisites in the README (Phase 3 dry run, canary MRs merged)
+  max_files: 15                   # a fix with more files, or more changed lines than max_lines, stops and asks
+  max_lines: 600
+  keep_days: 7                    # a skipped fix keeps its worktree this long (`cleanup <KEY>` removes it at once)
+  fix_timeout_s: 3600             # most one fix session may run
+  # qodo_enabled: true            # local Qodo review of the fix before the review message (read-only, never blocks `approve`)
+  # qodo_timeout_minutes: 10      # a review still running after this is shown as "did not run"
+  # qodo_binary: ~/.qodo/bin/qodo
+  canary:                         # the Frontend Test repo, for the canary MR after Phase 3 `validated`
+    project: ''                   # GitLab project path; empty = no canary MRs
+    default_branch: main
+  skills:                         # SKILL.md files the fix session Reads (headless sessions cannot use the Skill tool)
+    hydra: ~/.claude/skills/qa-validation-in-dev-hydra/SKILL.md
+    messaging: ~/Documents/Messaging-dev/Backend_Test/.claude/skills/backend-validation-in-dev/SKILL.md
+    canary: ~/.claude/skills/ticket-regression-suite-hydra/SKILL.md
+  repos:                          # one block per repo the bot may fix; add the others the same way (each needs its GitLab `project`)
+    hydra:
+      project: example/group/app
+      default_branch: main
+      install: pnpm install --frozen-lockfile
+      test: pnpm --filter aw-web exec vitest run
+      lint: pnpm lint
+      typecheck: pnpm typecheck
+      test_one: pnpm --filter aw-web exec vitest run {files}
+      check: frontend             # live Playwright check on localhost, then Phase 3 on preview and staging
+      local_run:                  # aw-web from the worktree for the local check ({port} is a free port)
+        command: pnpm --filter aw-web dev --port {port}
+        ready_path: /
+        timeout_s: 180
+    messaging:
+      project: example/group/service
+      default_branch: main
+      install: yarn install --frozen-lockfile
+      test: yarn test
+      lint: yarn lint
+      typecheck: yarn type:check
+      test_one: yarn test {files}
+      check: backend              # backend check module; Phase 3 runs it on staging after the merge
+    # conversation-service:       # example of another repo (no live check: it stops at "MR open")
+    #   project: example/group/conversations
+    #   install: yarn install --frozen-lockfile
+    #   test: yarn test
+    #   lint: yarn lint
+    #   test_one: yarn test {files}

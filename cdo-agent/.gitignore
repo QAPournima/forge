@@ -1,0 +1,8 @@
+.env
+config/profile.yaml
+state/
+state-dry-run/
+.venv/
+__pycache__/
+*.log
+.venv

@@ -1,0 +1,29 @@
+# Copy to config/profile.yaml (install.sh does this) and edit the "person" block.
+person:
+  email: your.name@qualityhub.io
+  display_name: Your Name
+  repos_root: ~/Documents/Messaging-dev   # folder that contains your local clones
+  repo_paths: {}                          # e.g. {messaging: ~/code/All/messaging} for checkouts outside repos_root
+  review_channel_id:                      # your private Slack channel for review messages (bot invited); empty = DM
+team:                                     # Messaging defaults; change for another team
+  jira_project: QH
+  support_issue_type: Support Ticket
+  cdo_issue_type: CDO
+  in_progress_status: In Progress
+  done_statuses: [Done, Closed, "Won't Do"]
+  cdo_usergroup_id:                       # Slack user group for your team
+  slack_channels:                         # use: support = always read (messages that tag you); cdo (default) = only while CDO is on
+    - {name: qa-support, id: C0000000000, use: support}
+    - {name: eng-team, id: C0000000001}
+    - {name: eng-support, id: C0000000002}
+schedule:
+  weekdays: [1, 2, 3, 4, 5]               # 1 = Monday
+  start_hour: 8
+  end_hour: 19
+  every_minutes: 30
+attention:                                # how much you review, per step
+  jira_comment: always_ask                # always_ask | ask_when_unsure | just_tell_me
+checkins: [plan]                          # progress check-ins; plan = review the plan before the deep dig ([] to turn off)
+# validation:                             # optional, Phase 3 for you only (the shared default is off)
+#   auto_watch: true                      # watch your approved code-fix tickets on preview and staging
+#   canary_root: ~/Documents/Messaging-dev/Frontend_Test-worktrees/cdo-live   # a canary checkout on main

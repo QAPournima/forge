@@ -4,6 +4,11 @@ __pycache__/
 .env
 .pytest_cache/
 *.egg-info/
-qualityhub/state/
-qualityhub/.venv/
+forge/state/
+forge/.venv/
 .gitlab-ci.yml
+history/
+.session-state/
+tmp-artifacts/
+cdo-agent/state/
+cdo-agent/config/profile.yaml
