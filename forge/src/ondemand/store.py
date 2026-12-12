@@ -85,7 +85,8 @@ class Job:
 
 class Store:
     def __init__(self, path):
-        self.conn = sqlite3.connect(str(path), check_same_thread=False)
+        self.path = str(path)
+        self.conn = sqlite3.connect(self.path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self._lock = threading.Lock()
         self._init()
@@ -172,6 +173,23 @@ class Store:
                 review_ts TEXT,
                 created_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS support_cases (
+                id INTEGER PRIMARY KEY,
+                requester TEXT NOT NULL,
+                slack_channel TEXT NOT NULL,
+                thread_ts TEXT NOT NULL,
+                problem TEXT NOT NULL,
+                account TEXT,
+                test_data TEXT,
+                steps TEXT NOT NULL,
+                expected TEXT,
+                actual TEXT,
+                status TEXT NOT NULL,
+                public_id TEXT,
+                seen_ts TEXT,
+                review_ts TEXT,
+                created_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS bugs (
                 id INTEGER PRIMARY KEY,
                 request_id INTEGER NOT NULL,
@@ -214,8 +232,9 @@ class Store:
             if column not in bug_columns:
                 self.conn.execute(f"ALTER TABLE bugs ADD COLUMN {column} TEXT")
         spec_columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(specifications)")}
-        if "auto_mode" not in spec_columns:
-            self.conn.execute("ALTER TABLE specifications ADD COLUMN auto_mode TEXT")
+        for column in ("auto_mode", "confluence_page_id", "confluence_version", "prd_status", "ticket_queue", "ai_spec"):
+            if column not in spec_columns:
+                self.conn.execute(f"ALTER TABLE specifications ADD COLUMN {column} TEXT")
         self.conn.commit()
 
     def by_form(self, channel: str, message_ts: str) -> Request | None:
@@ -414,24 +433,76 @@ class Store:
         return dict(row) if row else None
 
     def add_development(self, requester: str, channel: str, thread_ts: str, ticket: str, summary: str,
-                         limit: int | None = None, open_statuses: tuple[str, ...] = ()) -> dict | None:
+                         limit: int | None = None, open_statuses: tuple[str, ...] = (),
+                         spec_statuses: tuple[str, ...] = ()) -> dict | None:
         with self._lock:
-            if limit is not None:
-                marks = ",".join("?" * len(open_statuses))
-                open_count = self.conn.execute(
-                    f"SELECT COUNT(*) AS n FROM developments WHERE status IN ({marks})",
-                    open_statuses,
-                ).fetchone()["n"]
-                if open_count >= limit:
-                    return None
+            status = "plan"
+            if limit is not None and (open_statuses or spec_statuses):
+                if self._busy_locked(spec_statuses, open_statuses) >= limit:
+                    status = "queued"
             cursor = self.conn.execute(
                 "INSERT INTO developments (requester, slack_channel, thread_ts, ticket, summary, status, created_at) "
-                "VALUES (?, ?, ?, ?, ?, 'plan', ?)",
-                (requester, channel, thread_ts, ticket, summary, _now()),
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (requester, channel, thread_ts, ticket, summary, status, _now()),
             )
             self.conn.commit()
             row = self.conn.execute("SELECT * FROM developments WHERE id = ?", (cursor.lastrowid,)).fetchone()
         return dict(row)
+
+    def add_support_case(self, requester: str, channel: str, thread_ts: str, case: dict,
+                         status: str, public_id: str) -> dict:
+        steps = json.dumps(list(case.get("steps") or []))
+        with self._lock:
+            cursor = self.conn.execute(
+                """INSERT INTO support_cases (
+                    requester, slack_channel, thread_ts, problem, account, test_data, steps,
+                    expected, actual, status, public_id, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    requester, channel, thread_ts, case.get("problem") or "", case.get("account") or "",
+                    case.get("test_data") or "", steps, case.get("expected") or "", case.get("actual") or "",
+                    status, public_id, _now(),
+                ),
+            )
+            self.conn.commit()
+            row = self.conn.execute("SELECT * FROM support_cases WHERE id = ?", (cursor.lastrowid,)).fetchone()
+        return self._support(row)
+
+    def support_case(self, case_id: int) -> dict | None:
+        with self._lock:
+            row = self.conn.execute("SELECT * FROM support_cases WHERE id = ?", (case_id,)).fetchone()
+        return self._support(row) if row else None
+
+    def support_awaiting_details(self) -> list[dict]:
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT * FROM support_cases WHERE status = 'needs_details' ORDER BY id",
+            ).fetchall()
+        return [self._support(row) for row in rows]
+
+    def update_support_case(self, case_id: int, **fields) -> None:
+        allowed = {"problem", "account", "test_data", "steps", "expected", "actual", "status", "public_id", "seen_ts", "review_ts"}
+        pairs = []
+        for key, value in fields.items():
+            if key not in allowed:
+                continue
+            if key == "steps" and not isinstance(value, str):
+                value = json.dumps(list(value or []))
+            pairs.append((key, value))
+        if not pairs:
+            return
+        sql = ", ".join(f"{key} = ?" for key, _value in pairs)
+        with self._lock:
+            self.conn.execute(f"UPDATE support_cases SET {sql} WHERE id = ?", [value for _key, value in pairs] + [case_id])
+            self.conn.commit()
+
+    def _support(self, row) -> dict:
+        data = dict(row)
+        try:
+            data["steps"] = json.loads(data.get("steps") or "[]")
+        except ValueError:
+            data["steps"] = []
+        return data
 
     def add_specification(self, requester: str, channel: str, thread_ts: str, brief: str,
                            limit: int | None = None, open_statuses: tuple[str, ...] = (),
@@ -454,13 +525,26 @@ class Store:
             row = self.conn.execute("SELECT * FROM specifications WHERE id = ?", (cursor.lastrowid,)).fetchone()
         return dict(row)
 
+    def specification_by_thread(self, thread_ts: str) -> dict | None:
+        if not thread_ts:
+            return None
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT * FROM specifications WHERE thread_ts = ? ORDER BY id DESC LIMIT 1",
+                (thread_ts,),
+            ).fetchone()
+        return dict(row) if row else None
+
     def specification(self, spec_id: int) -> dict | None:
         with self._lock:
             row = self.conn.execute("SELECT * FROM specifications WHERE id = ?", (spec_id,)).fetchone()
         return dict(row) if row else None
 
     def update_specification(self, spec_id: int, **fields) -> None:
-        allowed = {"status", "mr_url", "seen_ts", "review_ts", "auto_mode"}
+        allowed = {
+            "status", "mr_url", "seen_ts", "review_ts", "auto_mode",
+            "confluence_page_id", "confluence_version", "prd_status", "ticket_queue", "ai_spec",
+        }
         pairs = [(key, value) for key, value in fields.items() if key in allowed]
         if not pairs:
             return
@@ -476,7 +560,7 @@ class Store:
         with self._lock:
             rows = self.conn.execute(
                 "SELECT * FROM specifications WHERE status IN "
-                "('prd', 'tickets', 'code', 'note_prd', 'note_tickets', 'note_code', 'offer_qa', 'auto') ORDER BY id",
+                "('prd', 'WAITING_PRD_APPROVAL', 'tickets', 'code', 'note_prd', 'note_tickets', 'note_code', 'offer_qa', 'auto') ORDER BY id",
             ).fetchall()
         return [dict(row) for row in rows]
 
@@ -484,7 +568,7 @@ class Store:
         with self._lock:
             row = self.conn.execute(
                 "SELECT * FROM specifications WHERE requester = ? AND status IN "
-                "('prd', 'tickets', 'code', 'note_prd', 'note_tickets', 'note_code', 'offer_qa', 'auto') "
+                "('prd', 'WAITING_PRD_APPROVAL', 'tickets', 'code', 'note_prd', 'note_tickets', 'note_code', 'offer_qa', 'auto') "
                 "ORDER BY id DESC LIMIT 1",
                 (requester,),
             ).fetchone()
@@ -515,6 +599,160 @@ class Store:
                 [value for _key, value in pairs] + [dev_id],
             )
             self.conn.commit()
+
+    def agents_busy(self, spec_statuses: tuple[str, ...], dev_statuses: tuple[str, ...]) -> int:
+        with self._lock:
+            return self._busy_locked(spec_statuses, dev_statuses)
+
+    def _busy_locked(self, spec_statuses: tuple[str, ...], dev_statuses: tuple[str, ...]) -> int:
+        total = 0
+        if spec_statuses:
+            marks = ",".join("?" * len(spec_statuses))
+            total += self.conn.execute(
+                f"SELECT COUNT(*) AS n FROM specifications WHERE status IN ({marks})",
+                spec_statuses,
+            ).fetchone()["n"]
+        if dev_statuses:
+            marks = ",".join("?" * len(dev_statuses))
+            total += self.conn.execute(
+                f"SELECT COUNT(*) AS n FROM developments WHERE status IN ({marks})",
+                dev_statuses,
+            ).fetchone()["n"]
+        return int(total)
+
+    def claim_specification(self, spec_id: int, limit: int, auto: bool,
+                            spec_statuses: tuple[str, ...], dev_statuses: tuple[str, ...]) -> tuple[str, dict | None]:
+        """Take an agent for this specification, or queue it. The check and the write are one step."""
+        with self._lock:
+            self.conn.execute("BEGIN IMMEDIATE")
+            row = self.conn.execute(
+                "SELECT * FROM specifications WHERE id = ?", (spec_id,),
+            ).fetchone()
+            if row is None:
+                self.conn.commit()
+                return "missing", None
+            if row["status"] == "queued":
+                self.conn.commit()
+                return "queued", dict(row)
+            if row["status"] != "choose":
+                self.conn.commit()
+                return "started", dict(row)
+            if self._busy_locked(spec_statuses, dev_statuses) >= limit:
+                mode = "1" if auto else None
+                self.conn.execute(
+                    "UPDATE specifications SET status = 'queued', auto_mode = ? WHERE id = ?",
+                    (mode, spec_id),
+                )
+                self.conn.commit()
+                updated = self.conn.execute(
+                    "SELECT * FROM specifications WHERE id = ?", (spec_id,),
+                ).fetchone()
+                return "queued", dict(updated)
+            mode = "1" if auto else None
+            status = "auto" if auto else "prd"
+            self.conn.execute(
+                "UPDATE specifications SET status = ?, auto_mode = ? WHERE id = ?",
+                (status, mode, spec_id),
+            )
+            self.conn.commit()
+            updated = self.conn.execute(
+                "SELECT * FROM specifications WHERE id = ?", (spec_id,),
+            ).fetchone()
+        return "run", dict(updated)
+
+    def thread_has_active_request(self, thread_ts: str, except_id: int | None = None) -> bool:
+        if not thread_ts:
+            return False
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT id, status FROM requests WHERE thread_ts = ?",
+                (thread_ts,),
+            ).fetchall()
+        return any(
+            row["id"] != except_id and row["status"] in ("queued", "running")
+            for row in rows
+        )
+
+    def specification_queue_position(self, spec_id: int) -> int:
+        with self._lock:
+            ahead = self.conn.execute(
+                "SELECT COUNT(*) AS n FROM specifications WHERE status = 'queued' AND id <= ?",
+                (spec_id,),
+            ).fetchone()["n"]
+        return int(ahead)
+
+    def oldest_queued_specification(self) -> dict | None:
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT * FROM specifications WHERE status = 'queued' ORDER BY created_at, id LIMIT 1",
+            ).fetchone()
+        return dict(row) if row else None
+
+    def promote_queued_specification(self, limit: int, spec_statuses: tuple[str, ...],
+                                     dev_statuses: tuple[str, ...] = ()) -> dict | None:
+        """Start the oldest queued specification when an agent is free."""
+        with self._lock:
+            self.conn.execute("BEGIN IMMEDIATE")
+            if self._busy_locked(spec_statuses, dev_statuses) >= limit:
+                self.conn.commit()
+                return None
+            row = self.conn.execute(
+                "SELECT * FROM specifications WHERE status = 'queued' ORDER BY created_at, id LIMIT 1",
+            ).fetchone()
+            if row is None:
+                self.conn.commit()
+                return None
+            status = "auto" if row["auto_mode"] == "1" else "prd"
+            self.conn.execute(
+                "UPDATE specifications SET status = ? WHERE id = ? AND status = 'queued'",
+                (status, row["id"]),
+            )
+            self.conn.commit()
+            updated = self.conn.execute(
+                "SELECT * FROM specifications WHERE id = ?", (row["id"],),
+            ).fetchone()
+        return dict(updated) if updated else None
+
+    def oldest_queued_development(self) -> dict | None:
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT * FROM developments WHERE status = 'queued' ORDER BY created_at, id LIMIT 1",
+            ).fetchone()
+        return dict(row) if row else None
+
+    def development_queue_position(self, dev_id: int) -> int:
+        with self._lock:
+            ahead = self.conn.execute(
+                "SELECT COUNT(*) AS n FROM developments WHERE status = 'queued' AND id <= ?",
+                (dev_id,),
+            ).fetchone()["n"]
+        return int(ahead)
+
+    def promote_queued_development(self, limit: int, open_statuses: tuple[str, ...],
+                                   spec_statuses: tuple[str, ...] = ()) -> dict | None:
+        """Start the oldest queued development when fewer than `limit` agents are busy."""
+        if not open_statuses:
+            return None
+        with self._lock:
+            self.conn.execute("BEGIN IMMEDIATE")
+            if self._busy_locked(spec_statuses, open_statuses) >= limit:
+                self.conn.commit()
+                return None
+            row = self.conn.execute(
+                "SELECT * FROM developments WHERE status = 'queued' ORDER BY id LIMIT 1",
+            ).fetchone()
+            if row is None:
+                self.conn.commit()
+                return None
+            self.conn.execute(
+                "UPDATE developments SET status = 'plan' WHERE id = ? AND status = 'queued'",
+                (row["id"],),
+            )
+            self.conn.commit()
+            updated = self.conn.execute(
+                "SELECT * FROM developments WHERE id = ?", (row["id"],),
+            ).fetchone()
+        return dict(updated) if updated else None
 
     def developments_awaiting(self) -> list[dict]:
         with self._lock:

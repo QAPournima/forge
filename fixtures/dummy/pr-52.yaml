@@ -1,0 +1,11 @@
+kind: pull_request
+number: 52
+repo: example/shop
+key: SHP-20
+url: https://github.com/example/shop/pull/52
+title: Leave checkout and keep the cart
+description: >
+  The shopper reaches the step before payment. They leave checkout. The same items are still in the cart. No card is charged.
+tags: [shop, cart]
+files:
+  - tests/test_amazon_shop_live.py

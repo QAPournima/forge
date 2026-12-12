@@ -10,7 +10,8 @@ import base64
 import json
 import os
 import re
-from urllib.error import URLError
+from pathlib import Path
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from ondemand.demo_sources import DUMMY_GITHUB_TOKEN, DUMMY_JIRA_TOKEN, fixture_read
@@ -195,5 +196,294 @@ def _join(ticket: dict | None, change: dict | None) -> dict | None:
     return source
 
 
+def create_confluence_page(title: str, body: str, qh_id: str, env: dict | None = None,
+                           state_dir: Path | None = None) -> dict:
+    """Publish version 1 of a PRD. The same page id is reused for every later version."""
+    env = os.environ if env is None else env
+    target = _prd_target(env)
+    if target == "confluence" and not _confluence_demo(env):
+        remote = _create_remote(title, body, env)
+        if remote:
+            local = _write_local(remote["page_id"], title, body, remote["version"], state_dir, target=target)
+            remote["versions"] = local["versions"]
+            remote["target"] = target
+            return remote
+    gdoc_id, gdoc_url = _gdoc_for(env, target, title, body, "", 1)
+    page = _write_local(qh_id, title, body, 1, state_dir, target=target, gdoc_id=gdoc_id)
+    if gdoc_url:
+        page["url"] = gdoc_url
+    return page
+
+
+def update_confluence_page(page_id: str, body: str, env: dict | None = None,
+                           state_dir: Path | None = None) -> dict:
+    """The next version of the same PRD. The previous file is kept."""
+    env = os.environ if env is None else env
+    current = _read_local(page_id, state_dir)
+    version = int(current["version"]) + 1 if current else 1
+    title = current.get("title") or page_id
+    target = _prd_target(env)
+    gdoc_id = str((current or {}).get("gdoc_id") or "")
+    if target == "confluence" and not _confluence_demo(env):
+        remote = _update_remote(page_id, title, body, version, env)
+        if remote:
+            local = _write_local(page_id, title, body, remote["version"], state_dir, target=target, gdoc_id=gdoc_id)
+            remote["versions"] = local["versions"]
+            remote["target"] = target
+            return remote
+    gdoc_id, gdoc_url = _gdoc_for(env, target, title, body, gdoc_id, version)
+    page = _write_local(page_id, title, body, version, state_dir, target=target, gdoc_id=gdoc_id)
+    if gdoc_url:
+        page["url"] = gdoc_url
+    return page
+
+
+def get_confluence_page(page_id: str, env: dict | None = None, state_dir: Path | None = None) -> dict:
+    """Latest revision. A configured space is fetched again so approval sees the edit."""
+    env = os.environ if env is None else env
+    if not _confluence_demo(env):
+        remote = _read_remote(page_id, env)
+        if remote:
+            return remote
+    found = _read_local(page_id, state_dir)
+    if found is None:
+        raise ValueError(f"Confluence page {page_id} was not found")
+    return found
+
+
+def _confluence_demo(env: dict) -> bool:
+    flag = str(env.get("DUMMY_CONFLUENCE", "")).strip().lower()
+    if flag in {"1", "true", "yes"}:
+        return True
+    if env.get("JIRA_API_TOKEN", "") in {"", DUMMY_JIRA_TOKEN}:
+        return True
+    base = env.get("CONFLUENCE_BASE_URL", "")
+    if not base or not _live(base):
+        return True
+    if not env.get("CONFLUENCE_EMAIL") or not env.get("CONFLUENCE_API_TOKEN") or not env.get("CONFLUENCE_SPACE_KEY"):
+        return True
+    if env.get("CONFLUENCE_API_TOKEN") == DUMMY_JIRA_TOKEN:
+        return True
+    return False
+
+
+def _confluence_root(state_dir: Path | None) -> Path:
+    return Path(state_dir) if state_dir is not None else Path("state") / "confluence"
+
+
+def list_prd_versions(page_id: str, state_dir: Path | None = None) -> list[int]:
+    """Every version kept for this page, oldest first. The current file is the last one."""
+    root = _confluence_root(state_dir)
+    numbers: set[int] = set()
+    folder = root / "versions" / page_id
+    if folder.is_dir():
+        for path in folder.glob("v*.md"):
+            match = re.fullmatch(r"v(\d+)", path.stem)
+            if match:
+                numbers.add(int(match.group(1)))
+    current = root / f"{page_id}.md"
+    if current.is_file():
+        match = re.search(r"<!-- forge-version:(\d+) -->", current.read_text())
+        if match:
+            numbers.add(int(match.group(1)))
+    return sorted(numbers)
+
+
+def read_prd_version(page_id: str, version: int, state_dir: Path | None = None) -> dict:
+    current = _read_local(page_id, state_dir)
+    if current and int(current["version"]) == int(version):
+        return current
+    path = _confluence_root(state_dir) / "versions" / page_id / f"v{int(version)}.md"
+    if not path.is_file():
+        raise ValueError(f"PRD {page_id} has no version {version}")
+    return _page_from_text(page_id, path.read_text(), path)
+
+
+def _prd_target(env: dict) -> str:
+    from ondemand.prd_target import prd_target
+    return prd_target(env)
+
+
+def _gdoc_for(env: dict, target: str, title: str, body: str, document_id: str, version: int) -> tuple[str, str]:
+    if target != "gdocs":
+        return document_id, ""
+    from ondemand.prd_target import sync_gdoc
+    synced = sync_gdoc(env, title, body, document_id, version)
+    if not synced:
+        return document_id, ""
+    return str(synced["document_id"]), str(synced["url"])
+
+
+def _write_local(page_id: str, title: str, body: str, version: int, state_dir: Path | None,
+                 target: str = "html", gdoc_id: str = "") -> dict:
+    root = _confluence_root(state_dir)
+    root.mkdir(parents=True, exist_ok=True)
+    path = root / f"{page_id}.md"
+    if path.is_file():
+        previous = path.read_text()
+        match = re.search(r"<!-- forge-version:(\d+) -->", previous)
+        if match:
+            archive = root / "versions" / page_id
+            archive.mkdir(parents=True, exist_ok=True)
+            (archive / f"v{match.group(1)}.md").write_text(previous)
+    safe_title = title.replace("--", "—")
+    gdoc_line = f"<!-- forge-gdoc:{gdoc_id} -->\n" if gdoc_id else ""
+    path.write_text(
+        f"<!-- forge-page-id:{page_id} -->\n"
+        f"<!-- forge-version:{version} -->\n"
+        f"<!-- forge-title:{safe_title} -->\n"
+        f"<!-- forge-target:{target} -->\n"
+        f"{gdoc_line}"
+        f"{body}"
+    )
+    page = _page_from_text(page_id, path.read_text(), path)
+    page["versions"] = list_prd_versions(page_id, state_dir)
+    return page
+
+
+def _read_local(page_id: str, state_dir: Path | None) -> dict | None:
+    path = _confluence_root(state_dir) / f"{page_id}.md"
+    if not path.is_file():
+        return None
+    page = _page_from_text(page_id, path.read_text(), path)
+    page["versions"] = list_prd_versions(page_id, state_dir)
+    return page
+
+
+def _page_from_text(page_id: str, text: str, path: Path) -> dict:
+    from ondemand.prd_doc import parse_prd
+
+    version = re.search(r"<!-- forge-version:(\d+) -->", text)
+    title = re.search(r"<!-- forge-title:(.*?) -->", text)
+    target = re.search(r"<!-- forge-target:(.*?) -->", text)
+    gdoc = re.search(r"<!-- forge-gdoc:(.*?) -->", text)
+    body = re.sub(r"<!-- forge-(?:page-id|version|title|target|gdoc):.*? -->\n", "", text)
+    parsed = parse_prd(body)
+    return {
+        "page_id": page_id,
+        "version": int(version.group(1)) if version else 1,
+        "url": path.resolve().as_uri(),
+        "title": title.group(1) if title else page_id,
+        "target": target.group(1) if target else "html",
+        "gdoc_id": gdoc.group(1) if gdoc else "",
+        "body": body,
+        "human_markdown": parsed["human_markdown"],
+        "ai_spec": parsed["ai_spec"],
+        "versions": [],
+    }
+
+
+def _create_remote(title: str, body: str, env: dict) -> dict | None:
+    space_id = _space_id(env)
+    if not space_id:
+        return None
+    payload = {
+        "spaceId": space_id,
+        "status": "current",
+        "title": title[:255],
+        "body": {"representation": "storage", "value": body},
+    }
+    parent = env.get("CONFLUENCE_PARENT_PAGE_ID") or env.get("CONFLUENCE_PARENT_ID") or ""
+    if parent:
+        payload["parentId"] = parent
+    try:
+        created = _confluence_api("POST", "/api/v2/pages", env, payload)
+    except (HTTPError, URLError, OSError, ValueError):
+        return None
+    page_id = str(created.get("id") or "")
+    if not page_id:
+        return None
+    return _page_from_remote(created, body, env)
+
+
+def _update_remote(page_id: str, title: str, body: str, version: int, env: dict) -> dict | None:
+    payload = {
+        "id": page_id,
+        "status": "current",
+        "title": title[:255],
+        "body": {"representation": "storage", "value": body},
+        "version": {"number": version, "message": "FORGE PRD revision"},
+    }
+    try:
+        updated = _confluence_api("PUT", f"/api/v2/pages/{page_id}", env, payload)
+    except (HTTPError, URLError, OSError, ValueError):
+        return None
+    return _page_from_remote(updated, body, env)
+
+
+def _read_remote(page_id: str, env: dict) -> dict | None:
+    try:
+        found = _confluence_api("GET", f"/api/v2/pages/{page_id}?body-format=storage", env)
+    except (HTTPError, URLError, OSError, ValueError):
+        return None
+    storage = ((found.get("body") or {}).get("storage") or {}).get("value") or ""
+    return _page_from_remote(found, storage, env)
+
+
+def _page_from_remote(payload: dict, body: str, env: dict) -> dict:
+    from ondemand.prd_doc import parse_prd
+    parsed = parse_prd(body)
+    base = _wiki_base(env)
+    links = payload.get("_links") or {}
+    web = str(links.get("webui") or "")
+    page_id = str(payload.get("id") or "")
+    version = int(((payload.get("version") or {}).get("number") or 1))
+    return {
+        "page_id": page_id,
+        "version": version,
+        "url": f"{base}{web}" if web else f"{base}/pages/{page_id}",
+        "title": payload.get("title") or page_id,
+        "body": body,
+        "human_markdown": parsed["human_markdown"],
+        "ai_spec": parsed["ai_spec"],
+    }
+
+
+def _space_id(env: dict) -> str:
+    key = env.get("CONFLUENCE_SPACE_KEY", "")
+    try:
+        found = _confluence_api("GET", f"/api/v2/spaces?keys={key}", env)
+    except (HTTPError, URLError, OSError, ValueError):
+        return ""
+    results = found.get("results") or []
+    if not results:
+        return ""
+    return str(results[0].get("id") or "")
+
+
+def _wiki_base(env: dict) -> str:
+    base = env.get("CONFLUENCE_BASE_URL", "").rstrip("/")
+    if base.endswith("/wiki"):
+        return base
+    return base + "/wiki"
+
+
+def _confluence_api(method: str, path: str, env: dict, payload: dict | None = None) -> dict:
+    token = base64.b64encode(
+        f"{env.get('CONFLUENCE_EMAIL', '')}:{env.get('CONFLUENCE_API_TOKEN', '')}".encode()
+    ).decode()
+    data = None if payload is None else json.dumps(payload).encode()
+    request = Request(
+        _wiki_base(env) + path,
+        data=data,
+        method=method,
+        headers={
+            "Authorization": f"Basic {token}",
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+        },
+    )
+    with urlopen(request, timeout=20) as response:
+        raw = response.read().decode()
+    return json.loads(raw) if raw else {}
+
+
 _TICKETS = {"jira": read_jira, "azure": read_azure, "tfs": read_tfs, "mtm": read_mtm}
 _CHANGES = {"github": read_github, "gitlab": read_gitlab}
+_DOCS = {
+    "confluence": {
+        "create": create_confluence_page,
+        "update": update_confluence_page,
+        "get": get_confluence_page,
+    },
+}

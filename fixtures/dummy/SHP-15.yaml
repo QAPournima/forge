@@ -1,0 +1,8 @@
+kind: ticket
+key: SHP-15
+url: https://jira.example.com/browse/SHP-15
+summary: An empty cart
+description: >
+  The shopper opens a cart with nothing in it. The page says the cart is empty. The shopper can go back to the shop. No order is placed.
+tags: [shop, cart]
+pull_request: https://github.com/example/shop/pull/48

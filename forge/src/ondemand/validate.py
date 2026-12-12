@@ -6,7 +6,6 @@ The thread keeps one card: matched tests run right after, otherwise it links the
 import json
 import logging
 import re
-from datetime import datetime, timedelta, timezone
 
 from ondemand import ai_rules
 from ondemand.gitlab import GitLabError
@@ -24,7 +23,6 @@ PLAN_PATH = "qualityhub-plan/plan.json"
 TRIGGER = re.compile(r"^\s*/?qualityhub\s+validate\b(.*)$", re.IGNORECASE | re.DOTALL)
 _SLACK_LINK = re.compile(r"<(https?://[^|>]+)(?:\|[^>]*)?>")
 _DONE = {"success", "failed", "canceled", "skipped"}
-PLANS_PER_HOUR = 5  # per person: each plan is one capped AI call
 USAGE = "Usage: `qualityhub validate <MR links and/or ticket keys> [data: test data]`"
 
 
@@ -80,11 +78,6 @@ class Validator:
         if any(job.platform != "web" for job in gate.jobs):
             self.slack.reply(channel, message["ts"], f"<@{user}> This phone validate waits for the plan job.")
             return
-        since = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
-        if self.store.plans_since(user, since) >= PLANS_PER_HOUR:
-            self.slack.reply(channel, message["ts"],
-                             f"<@{user}> You asked for {PLANS_PER_HOUR} plans in the last hour. Try again later.")
-            return
         _, _, plan_text = parse_validate(text)
         if self.plan_locally:
             self._start_local(channel, message, user, text, plan_text)
@@ -106,11 +99,6 @@ class Validator:
             log.exception("validate %s: planning reply not sent", message["ts"])
 
     def _show_form(self, channel: str, message: dict, user: str, text: str) -> None:
-        since = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
-        if self.store.plans_since(user, since) >= PLANS_PER_HOUR:
-            self.slack.reply(channel, message["ts"],
-                             f"<@{user}> You asked for {PLANS_PER_HOUR} plans in the last hour. Try again later.")
-            return
         blocks = build_validate_form(text, team=self.suite.team_id, application="auto")
         form_ts = self.slack.post_message(channel, "Run tests", blocks, thread_ts=message["ts"])
         self.store.add_validate_form(channel, form_ts, user, message["ts"], text)
@@ -118,9 +106,6 @@ class Validator:
     def start_from_form(self, channel: str, user: str, form_ts: str, source_ts: str, text: str,
                         team: str, application: str, jobs, auto: bool | str = False) -> str | None:
         """Start clicked on the validate form. The catalog match and AI rows are planned here."""
-        since = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
-        if self.store.plans_since(user, since) >= PLANS_PER_HOUR:
-            return f"You asked for {PLANS_PER_HOUR} plans in the last hour. Try again later."
         result = sketch(text, team, application, getattr(self, "saved_dir", None))
         prefix = project_for(team) or "QH"
         plan_id = self.store.add_plan(channel, source_ts, user, text, 0)

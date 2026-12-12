@@ -5,6 +5,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -175,6 +176,24 @@ def create_app(service, signing_secret: str, run_secret: str = "", requester_id:
             return HTMLResponse("No report for this run yet.", status_code=404)
         return RedirectResponse(f"/runs/{path}")
 
+    @app.get("/prd/{page_id}", response_class=HTMLResponse)
+    def prd_page(page_id: str, v: int = 0):
+        """The local PRD. v selects an earlier version of the same page."""
+        from ondemand.prd_doc import html_page
+        from ondemand.providers import get_confluence_page, list_prd_versions, read_prd_version
+
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", page_id):
+            return HTMLResponse("No such PRD.", status_code=404)
+        state = service._confluence_dir()
+        versions = list_prd_versions(page_id, state)
+        try:
+            found = read_prd_version(page_id, v, state) if v else get_confluence_page(page_id, state_dir=state)
+        except ValueError:
+            return HTMLResponse("No such PRD.", status_code=404)
+        return HTMLResponse(html_page(
+            found["body"], page_id, version=int(found.get("version") or 1), versions=versions,
+        ))
+
     @app.get("/health")
     def health():
         return {"ok": True, "suite": "frontend-canary"}
@@ -271,7 +290,12 @@ def create_app(service, signing_secret: str, run_secret: str = "", requester_id:
         from ondemand.develop import TRIGGER as DEVELOP
         from ondemand.service import _TRIGGER
         from ondemand.specify import TRIGGER as SPECIFY
+        from ondemand.support import TRIGGER as SUPPORT
         from ondemand.validate import TRIGGER as VALIDATE
+        supported = SUPPORT.match(text)
+        if supported:
+            service.begin_support(channel, message, supported.group(1))
+            return {"ok": True}
         specified = SPECIFY.match(text)
         if specified:
             service.begin_specify(channel, message, specified.group(1))
@@ -287,7 +311,7 @@ def create_app(service, signing_secret: str, run_secret: str = "", requester_id:
         if _TRIGGER.match(text):
             service.post_form(requester=str(sender))
             return {"ok": True}
-        return {"ok": False, "text": "Say qualityhub, qualityhub validate, qualityhub develop, or qualityhub specify."}
+        return {"ok": False, "text": "Say qualityhub, qualityhub validate, qualityhub develop, qualityhub specify, or qualityhub support."}
 
     @app.post("/slack/commands")
     async def commands(request: Request):
@@ -371,6 +395,9 @@ def handle_interaction(service, payload: dict, links) -> str | None:
         return service.close_form(channel, message_ts)
     if action == "cancel_request":
         return service.cancel(user_id, channel, message_ts)
+    if action == "support_more":
+        case_id = (payload.get("actions") or [{}])[0].get("value") or ""
+        return service.support_more(user_id, case_id)
     if action == "specify_start":
         spec_id = (payload.get("actions") or [{}])[0].get("value") or ""
         values = payload.get("state", {}).get("values", {})
@@ -381,6 +408,8 @@ def handle_interaction(service, payload: dict, links) -> str | None:
             return service.specify_review(user_id, spec_id, "approve")
         if action == "specify_change":
             return service.specify_review(user_id, spec_id, "ask_change")
+        if action == "specify_regenerate":
+            return service.specify_review(user_id, spec_id, "regenerate")
         if action == "specify_skip":
             return service.specify_review(user_id, spec_id, "skip")
         if action == "specify_test":

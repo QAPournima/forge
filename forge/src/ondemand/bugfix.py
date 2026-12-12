@@ -1,10 +1,10 @@
 """A failed validate offers the requester a private bug hand-off.
 
 The Jira project key comes from the team name. A known team can file the bug,
-then say yes to start the CDO fix. An unknown team is offered Fix it.
-The fix follows the CDO write-up (findings, inputs, QA thinking, plan, root
+then say yes to start the developer task. An unknown team is offered Fix it.
+The fix follows the developer-task write-up (findings, inputs, QA thinking, plan, root
 cause, verdict, open questions) and waits for a Slack review before every
-fix step. Stop AI_CDO stops a fix that is in progress.
+fix step. `stop developer task` stops a fix that is in progress.
 """
 
 import re
@@ -64,10 +64,10 @@ def offer_blocks(public_id: str, has_jira: bool, details: str) -> list[dict]:
 
 
 def investigation_posts(public_id: str, ticket: str, application: str, details: str, bug_key: str) -> list[str]:
-    """The CDO write-up, in the order it is posted before the first review."""
+    """The developer-task write-up, in the order it is posted before the first review."""
     label = bug_key or public_id
     return [
-        "Handed to AI_CDO. It will post its findings here.",
+        "Handed to a developer task. It will post its findings here.",
         "On it. I'll check whether this is a product bug before I change anything.",
         f"*Findings (1/2):*\n{details}. This is the failed run {public_id}. "
         "I have not opened the product code, so this is not confirmed yet.",

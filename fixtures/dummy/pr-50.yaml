@@ -1,0 +1,11 @@
+kind: pull_request
+number: 50
+repo: example/shop
+key: SHP-17
+url: https://github.com/example/shop/pull/50
+title: Add a product to the cart
+description: >
+  The shopper opens a product page. They add that product to the cart. The cart count becomes 1. No order is placed.
+tags: [shop, cart]
+files:
+  - tests/test_amazon_shop_live.py

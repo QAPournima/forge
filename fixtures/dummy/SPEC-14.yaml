@@ -1,0 +1,12 @@
+kind: specification
+key: SPEC-14
+title: Amazon search for a baby walker, filtered by price
+prd:
+  - A shopper searches Amazon for a baby walker.
+  - A price filter is applied.
+  - The results stay inside that price.
+  - No order is placed.
+tickets:
+  - key: SHP-14
+    summary: Amazon search for a baby walker, filtered by price
+pull_request: https://github.com/example/shop/pull/47

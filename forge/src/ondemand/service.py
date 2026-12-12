@@ -8,14 +8,13 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from ondemand.catalog import agent_limit
 from ondemand.catalog import (
     APPLICATIONS,
     application_label,
     load_catalog,
     MAX_TRANSIENT_FAILURES,
-    DEV_POOL_LIMIT,
     QA_POOL_LIMIT,
-    SPEC_POOL_LIMIT,
     REVIEW_CHANNEL_ID,
     REVIEW_CHANNEL_NAME,
     WEB_POOL_LIMIT,
@@ -28,13 +27,23 @@ from ondemand.phone import FakePhone
 from ondemand.plan_report import _file
 from ondemand.progress import plan_info
 from ondemand.runners import GitLabRunner, RunnerError, _run_title
-from ondemand import bugfix, develop, specify
+from ondemand import bugfix, develop, specify, support
 from ondemand.saved_tests import record as record_saved
 from ondemand.develop import TRIGGER as DEVELOP
 from ondemand.specify import TRIGGER as SPECIFY
+from ondemand.support import TRIGGER as SUPPORT
 from ondemand.validate import TRIGGER as VALIDATE, Validator, _esc
 from ondemand.slack_ui import (build_cancel_offer, build_closed, build_duplicate, build_following, build_form, build_specify_form, build_summary, build_validate_form, clock as _clock,
                                duplicate_choices, duplicate_text, format_result, status_label, summary_text)
+
+def _repo_name(url: str) -> str:
+    parts = [part for part in url.split("/") if part]
+    if "github.com" in parts:
+        index = parts.index("github.com")
+        if len(parts) > index + 2:
+            return f"{parts[index + 1]}/{parts[index + 2]}"
+    return ""
+
 
 def _auto_flag(auto) -> str | None:
     if auto == "retest":
@@ -51,7 +60,7 @@ _DOT = {"passed": "🟢", "failed": "🔴", "running": "🔵", "queued": "🟡",
 _IN_PROGRESS = {"created", "waiting_for_resource", "preparing", "pending", "running", "manual", "scheduled"}
 # A leading "/" only reaches us with a space before it; Slack treats "/x" as a command.
 _TRIGGER = re.compile(r"^\s*/?qualityhub\s*$", re.IGNORECASE)
-_STOP_FIX = re.compile(r"^\s*stop\s+AI_CDO\s*$", re.IGNORECASE)
+_STOP_FIX = re.compile(r"^\s*stop\s+(?:dev\s+workflow|developer\s+task|AI_CDO)\s*$", re.IGNORECASE)
 _TRANSIENT = {429, 500, 502, 503, 504}
 
 
@@ -167,8 +176,14 @@ class Service:
                 continue
             specified = SPECIFY.match(message.get("text", ""))
             developed = DEVELOP.match(message.get("text", ""))
+            supported = SUPPORT.match(message.get("text", ""))
             validate = VALIDATE.match(message.get("text", ""))
-            if not (message.get("bot_id") or message.get("subtype")) and specified:
+            if not (message.get("bot_id") or message.get("subtype")) and supported:
+                try:
+                    self.begin_support(self.channel, message, supported.group(1))
+                except Exception:
+                    log.exception("could not start a support replay for %s", message["ts"])
+            elif not (message.get("bot_id") or message.get("subtype")) and specified:
                 try:
                     self.begin_specify(self.channel, message, specified.group(1))
                 except Exception:
@@ -454,6 +469,8 @@ class Service:
                 self.continue_auto(request, details)
             else:
                 self.offer_bug(request, details)
+        elif result.status == "passed":
+            self._sign_off_prd(request, passed=True)
 
     def offer_bug(self, request, details: str = "a check failed") -> None:
         bug = self.store.add_bug(request.id, request.requester)
@@ -602,6 +619,7 @@ class Service:
                 break
         self._read_develop_replies()
         self._read_spec_replies()
+        self._read_support_replies()
 
     def _offer_validation(self, request, bug, key: str, url: str) -> None:
         self.slack.reply(request.slack_channel, request.reply_ts, bugfix.done_post(key, url))
@@ -677,6 +695,259 @@ class Service:
             return started
         return None
 
+    def _confluence_dir(self) -> Path:
+        parent = Path(self.store.path).parent
+        if parent.name == "state":
+            return parent / "confluence"
+        return parent / "state" / "confluence"
+
+    def _publish_prd(self, row: dict, approved: bool) -> dict:
+        from ondemand.prd_doc import render_prd
+        from ondemand.providers import create_confluence_page, update_confluence_page
+        from ondemand.specify import lookup
+
+        demo = lookup(row["brief"]) or {}
+        qh_id = f"QH-{row['id']}"
+        shown = "AUTO_APPROVED" if approved else "DRAFT"
+        page_link = f"{self.public_url}/prd/{qh_id}" if self.public_url else ""
+        body = render_prd(
+            qh_id, row["brief"], row.get("requester") or "",
+            spec_reference=str(demo.get("key") or row["brief"]),
+            title=str(demo.get("title") or row["brief"]),
+            live=list(demo.get("prd") or []),
+            target_repo=_repo_name(str(demo.get("pull_request") or "")),
+            prd_status=shown,
+            approver="auto" if approved else "",
+            public_url=self.public_url or "",
+            page_url=page_link,
+        )
+        title = f"[FORGE] {demo.get('title') or row['brief']} ({qh_id})"
+        state = self._confluence_dir()
+        page_id = row.get("confluence_page_id") or ""
+        if page_id:
+            page = update_confluence_page(page_id, body, state_dir=state)
+        else:
+            page = create_confluence_page(title, body, qh_id, state_dir=state)
+        self._remember_prd(row, page, approved)
+        return page
+
+    def _approve_prd(self, row: dict, approver: str) -> None:
+        from ondemand.providers import get_confluence_page, update_confluence_page
+
+        page_id = row.get("confluence_page_id") or ""
+        state = self._confluence_dir()
+        try:
+            latest = get_confluence_page(page_id, state_dir=state) if page_id else None
+        except ValueError:
+            latest = None
+        if latest is None:
+            latest = self._publish_prd(row, approved=False)
+        body = re.sub(r"(\*\*Status\*\* \| `)[^`]+(`)", r"\1APPROVED\2", latest["body"], count=1)
+        revised = update_confluence_page(latest["page_id"], body, state_dir=state)
+        self.store.update_specification(
+            row["id"],
+            confluence_page_id=revised["page_id"],
+            confluence_version=str(revised["version"]),
+            prd_status="APPROVED",
+            ai_spec=json.dumps(latest.get("ai_spec") or {}),
+        )
+        row["prd_status"] = "APPROVED"
+        row["ai_spec"] = json.dumps(latest.get("ai_spec") or {})
+        self._remember_slice(row, latest.get("ai_spec") or {})
+        self.slack.reply(
+            row["slack_channel"], row["thread_ts"],
+            f"PRD locked at version {revised['version']} by {approver}. "
+            f"{len(revised.get('versions') or []) or revised['version']} versions of this PRD.",
+        )
+
+    def _revise_prd(self, row: dict, note: str) -> dict:
+        """A change writes the next version of the page that already exists."""
+        from ondemand.prd_doc import apply_revision
+        from ondemand.providers import get_confluence_page, update_confluence_page
+
+        page_id = row.get("confluence_page_id") or ""
+        state = self._confluence_dir()
+        try:
+            latest = get_confluence_page(page_id, state_dir=state) if page_id else None
+        except ValueError:
+            latest = None
+        if latest is None:
+            return self._publish_prd(row, approved=False)
+        revised = update_confluence_page(
+            latest["page_id"], apply_revision(latest["body"], note), state_dir=state,
+        )
+        self._remember_prd(row, revised, approved=False)
+        return revised
+
+    def _remember_prd(self, row: dict, page: dict, approved: bool) -> None:
+        self.store.update_specification(
+            row["id"],
+            confluence_page_id=page["page_id"],
+            confluence_version=str(page["version"]),
+            prd_status="APPROVED" if approved else "DRAFT",
+            ai_spec=json.dumps(page.get("ai_spec") or {}),
+        )
+        row["confluence_page_id"] = page["page_id"]
+        row["prd_status"] = "APPROVED" if approved else "DRAFT"
+        row["ai_spec"] = json.dumps(page.get("ai_spec") or {})
+        if page.get("url", "").startswith("file:") and self.public_url:
+            page["url"] = f"{self.public_url}/prd/{page['page_id']}"
+
+    def _version_note(self, page: dict) -> str:
+        version = int(page.get("version") or 1)
+        count = len(page.get("versions") or []) or version
+        label = "1 version" if count == 1 else f"{count} versions"
+        return f"Same PRD, version {version}. {label} so far.\n\n"
+
+    def _remember_slice(self, row: dict, ai_spec: dict) -> None:
+        from ondemand.ticket_slicer import slice_tickets
+
+        if not ai_spec:
+            return
+        try:
+            tickets = slice_tickets(ai_spec, "APPROVED")
+        except ValueError:
+            log.exception("specification %s was not sliced", row["id"])
+            return
+        self.store.update_specification(row["id"], ticket_queue=json.dumps(tickets))
+        row["ticket_queue"] = json.dumps(tickets)
+
+    def _code_message(self, row: dict, url: str) -> str:
+        from ondemand.sequential_dev import format_sequence, run_sequence
+
+        text = specify.code_post(row["id"], url, brief=row["brief"])
+        try:
+            queue = json.loads(row.get("ticket_queue") or "[]")
+        except ValueError:
+            queue = []
+        if not queue:
+            fresh = self.store.specification(row["id"]) or {}
+            try:
+                queue = json.loads(fresh.get("ticket_queue") or "[]")
+            except ValueError:
+                queue = []
+        if not queue:
+            return text
+        result = run_sequence(f"QH-{row['id']}", queue, prd_url=row.get("prd_url") or "")
+        self.store.update_specification(row["id"], ticket_queue=json.dumps(result.get("tickets") or queue))
+        if not result.get("ok"):
+            blocker = result.get("blocker") or {}
+            self.store.update_specification(row["id"], prd_status="INCOMPLETE")
+            log.error("specification %s blocked on %s", row["id"], blocker.get("error"))
+        return text + "\n" + format_sequence(result)
+
+    def _sign_off_prd(self, request, passed: bool) -> None:
+        from ondemand.prd_signoff import apply_signoff, cross_verify, signoff_text
+        from ondemand.providers import get_confluence_page, update_confluence_page
+
+        spec = self.store.specification_by_thread(request.thread_ts or "")
+        if spec is None or not spec.get("ai_spec") or spec.get("prd_status") != "APPROVED":
+            return
+        try:
+            ai_spec = json.loads(spec["ai_spec"])
+            queue = json.loads(spec.get("ticket_queue") or "[]")
+        except ValueError:
+            return
+        criteria = ((ai_spec.get("ai_execution_spec") or {}).get("acceptance_criteria") or [])
+        scenarios = []
+        if passed:
+            for item in criteria:
+                scenarios.append({"ac_id": item.get("id"), "name": item.get("id"), "status": "passed"})
+        result = cross_verify(ai_spec, queue if isinstance(queue, list) else [], scenarios)
+        state = self._confluence_dir()
+        try:
+            latest = get_confluence_page(spec.get("confluence_page_id") or "", state_dir=state)
+        except ValueError:
+            return
+        body = apply_signoff(latest["body"], result)
+        revised = update_confluence_page(latest["page_id"], body, state_dir=state)
+        self.store.update_specification(
+            spec["id"],
+            confluence_version=str(revised["version"]),
+            prd_status="VERIFIED" if result["verdict"] == "VERIFIED" else "INCOMPLETE",
+        )
+        self.slack.reply(request.slack_channel, request.reply_ts, signoff_text(result, f"QH-{spec['id']}"))
+
+    def begin_support(self, channel: str, message: dict, text: str) -> None:
+        """A support agent pastes the customer's problem. The thread gets the replay and its findings."""
+        problem = (text or "").strip()
+        user = message.get("user") or ""
+        if not problem:
+            self.slack.reply(channel, message["ts"], f"<@{user}> {support.USAGE}")
+            return
+        self._run_support(channel, message["ts"], user, support.parse_case(problem), None)
+
+    def support_more(self, user_id: str, case_id: str) -> str | None:
+        try:
+            row = self.store.support_case(int(case_id))
+        except (TypeError, ValueError):
+            row = None
+        if row is None:
+            return "That support case does not exist."
+        if user_id != row["requester"]:
+            return f"Only <@{row['requester']}> can add details."
+        if row["status"] == "needs_details":
+            return "Reply in this thread with the account, the test data, or more steps."
+        self.store.update_support_case(row["id"], status="needs_details", seen_ts=f"{time.time():.6f}")
+        self.slack.reply(row["slack_channel"], row["thread_ts"], support.DETAILS_ASK)
+        return None
+
+    def _run_support(self, channel: str, thread_ts: str, user: str, case: dict, case_id: int | None) -> None:
+        from ondemand.mobile_gate import WEB_POOL, JobPlan
+
+        result = support.run_case(case)
+        status = "reproduced" if result["reproduced"] else "not_reproduced"
+        request = self.store.create(
+            user, channel, f"support-{thread_ts}-{case_id or 'new'}-{time.time_ns()}", "",
+            self.suite, thread_ts=thread_ts, plan_note="support", plan_ticket="support",
+            jobs=(JobPlan("support", WEB_POOL, "skipped", "Support replay finished in the thread."),),
+        )
+        if request is None:
+            self.slack.reply(channel, thread_ts, "The support replay could not be saved.")
+            return
+        findings = support.findings_text(request.public_id, case, result)
+        if result["reproduced"]:
+            bug = self.store.add_bug(request.id, user)
+            self.store.update_bug(bug["id"], details=result["notes"])
+        if case_id is None:
+            row = self.store.add_support_case(user, channel, thread_ts, case, status, request.public_id)
+        else:
+            self.store.update_support_case(
+                case_id, problem=case["problem"], account=case["account"], test_data=case["test_data"],
+                steps=case["steps"], expected=case["expected"], actual=case["actual"],
+                status=status, public_id=request.public_id,
+            )
+            row = self.store.support_case(case_id)
+        self.slack.reply(channel, thread_ts, f"<@{user}>\n{findings}")
+        self.slack.post_message(
+            channel, f"{request.public_id} support replay",
+            support.result_blocks(request.public_id, row["id"], result["reproduced"]),
+            thread_ts=thread_ts,
+        )
+
+    def _read_support_replies(self) -> None:
+        read = getattr(self.slack, "thread_replies", None)
+        if read is None:
+            return
+        for row in self.store.support_awaiting_details():
+            try:
+                messages = read(row["slack_channel"], row["thread_ts"], row.get("seen_ts") or "0")
+            except Exception:
+                log.exception("support case %s replies not read", row["id"])
+                continue
+            for message in messages:
+                if not message.get("ts"):
+                    continue
+                self.store.update_support_case(row["id"], seen_ts=message["ts"])
+                if message.get("bot_id") or message.get("subtype") or message.get("user") != row["requester"]:
+                    continue
+                note = (message.get("text") or "").strip()
+                if not note or SUPPORT.match(note) or SPECIFY.match(note) or DEVELOP.match(note) or VALIDATE.match(note):
+                    continue
+                case = support.merge_details(row, note)
+                self._run_support(row["slack_channel"], row["thread_ts"], row["requester"], case, row["id"])
+                break
+
     def begin_specify(self, channel: str, message: dict, request_text: str) -> None:
         """`qualityhub specify <text>` posts a start card. Start reads the auto mode checkbox."""
         brief = re.sub(r"^<(https?://[^|>]+)(?:\|[^>]*)?>", r"\1", (request_text or "")).strip()
@@ -702,13 +973,25 @@ class Service:
             return "That specification does not exist."
         if user_id != row["requester"]:
             return f"Only <@{row['requester']}> can start this."
+        if row["status"] == "queued":
+            return "This specification is already queued. It starts when an agent is free."
         if row["status"] != "choose":
             return "This specification already started."
-        if len(self.store.specifications_awaiting()) >= SPEC_POOL_LIMIT:
-            return (
-                f"{SPEC_POOL_LIMIT} specifications are already in progress. "
-                "Wait for one to finish, then start again."
+        limit = agent_limit()
+        outcome, claimed = self.store.claim_specification(
+            row["id"], limit, auto, specify.BUSY_STATUSES, develop.OPEN_STATUSES,
+        )
+        if outcome == "queued":
+            position = self.store.specification_queue_position(claimed["id"])
+            self.slack.reply(
+                claimed["slack_channel"], claimed["thread_ts"],
+                f"<@{user_id}> {claimed['brief']} is queued at position {position}. "
+                f"{limit} agents are working. It starts when one finishes.",
             )
+            return None
+        if outcome != "run":
+            return "This specification already started."
+        row = claimed
         try:
             self.slack.update_message(
                 row["slack_channel"], row.get("review_ts") or row["thread_ts"], "Specification started",
@@ -716,39 +999,58 @@ class Service:
             )
         except Exception:
             log.exception("specification %s start card not updated", row["id"])
+        self._launch_specification(row, auto)
+        return None
+
+    def _launch_specification(self, row: dict, auto: bool | None = None) -> None:
+        """Run one specification that already has an agent."""
+        if auto is None:
+            auto = row.get("auto_mode") == "1"
         if auto:
-            return self._run_spec_auto(row)
+            self._run_spec_auto(row)
+            return
         self.store.update_specification(row["id"], auto_mode=None)
+        page = self._publish_prd(row, approved=False)
         self.slack.reply(
             row["slack_channel"], row["thread_ts"],
             "The platform orchestrates the engineering agents through each step: "
             "PRD, tickets, code, QA, then a bug fix if a check fails.",
         )
-        self.slack.reply(row["slack_channel"], row["thread_ts"], specify.prd_post(row["brief"]))
+        self.slack.reply(
+            row["slack_channel"], row["thread_ts"],
+            specify.prd_post(row["brief"], page_url=page.get("url") or ""),
+        )
         self._ask_spec(row, "prd")
-        return None
 
     def _run_spec_auto(self, row: dict) -> str | None:
         self.store.update_specification(row["id"], status="auto", auto_mode="1")
         learned = self._lesson_lines(None)
         earlier = f" Learned earlier: {learned[-1]}" if learned else ""
+        page = self._publish_prd(row, approved=True)
+        self._remember_slice(row, page.get("ai_spec") or {})
         self.slack.reply(
             row["slack_channel"], row["thread_ts"],
             "Auto mode is on. Agents run the PRD, tickets, code, QA, bug, fix, and retest "
             f"without waiting for approval.{earlier}",
         )
-        self.slack.reply(row["slack_channel"], row["thread_ts"], specify.prd_post(row["brief"]))
+        self.slack.reply(
+            row["slack_channel"], row["thread_ts"],
+            specify.prd_post(row["brief"], page_url=page.get("url") or ""),
+        )
         self.slack.reply(row["slack_channel"], row["thread_ts"], specify.tickets_post(row["id"], row["brief"]))
         key, url, ticket_text = specify.draft_target(row["id"], row["brief"])
         self.slack.reply(
             row["slack_channel"], row["thread_ts"],
-            specify.code_post(row["id"], url, brief=row["brief"]),
+            self._code_message(row, url),
         )
         self.store.update_specification(row["id"], mr_url=url)
-        return self._queue_validation(
+        error = self._queue_validation(
             row["slack_channel"], row["requester"], row["thread_ts"], key, url, ticket_text,
             self.suite.team_id, "auto", ["web"], auto=True,
         )
+        if error is None:
+            self.store.update_specification(row["id"], status="testing")
+        return error
 
     def continue_auto(self, request, details: str) -> None:
         """One unattended fix and retest. A failed retest stops and keeps the lesson."""
@@ -823,7 +1125,11 @@ class Service:
             return "That specification does not exist."
         if user_id != row["requester"]:
             return f"Only <@{row['requester']}> can answer this."
-        status = {waiting: step for step, waiting in specify.NOTE_STATUSES.items()}.get(row["status"], row["status"])
+        raw_status = row["status"]
+        if raw_status == "WAITING_PRD_APPROVAL":
+            status = "prd"
+        else:
+            status = {waiting: step for step, waiting in specify.NOTE_STATUSES.items()}.get(raw_status, raw_status)
         if status not in ("prd", "tickets", "code", "offer_qa"):
             return "This specification is not waiting for a review."
         self._clear_buttons(row["slack_channel"], row.get("review_ts"))
@@ -839,21 +1145,38 @@ class Service:
             text = ("No test. The draft stays for review." if status == "offer_qa"
                     else "Skipped. The specification stays with you. No pull request was opened.")
             self.slack.reply(row["slack_channel"], row["thread_ts"], text)
+            self._fill_agent_slot()
+            return None
+        if decision == "regenerate" and status == "prd":
+            page = self._publish_prd(row, approved=False)
+            self.slack.reply(
+                row["slack_channel"], row["thread_ts"],
+                self._version_note(page) + specify.prd_post(row["brief"], page_url=page.get("url") or ""),
+            )
+            self._ask_spec(row, "prd")
+            return None
+        if decision == "change" and status == "prd" and note.strip():
+            page = self._revise_prd(row, note)
+            self.slack.reply(
+                row["slack_channel"], row["thread_ts"],
+                self._version_note(page) + specify.prd_post(
+                    row["brief"], note, page_url=page.get("url") or "",
+                ),
+            )
+            self._ask_spec(row, "prd")
             return None
         if decision == "change" and status in specify.REVIEW_STATUSES:
             self.slack.reply(row["slack_channel"], row["thread_ts"], self._spec_body(row, status, note))
             self._ask_spec(row, status)
             return None
         if decision in ("approve", "yes") and status == "prd":
+            self._approve_prd(row, user_id)
             self.slack.reply(row["slack_channel"], row["thread_ts"], specify.tickets_post(row["id"], row["brief"]))
             self._ask_spec(row, "tickets")
             return None
         if decision == "approve" and status == "tickets":
             _key, url, _text = specify.draft_target(row["id"], row["brief"])
-            self.slack.reply(
-                row["slack_channel"], row["thread_ts"],
-                specify.code_post(row["id"], url, brief=row["brief"]),
-            )
+            self.slack.reply(row["slack_channel"], row["thread_ts"], self._code_message(row, url))
             self.store.update_specification(row["id"], mr_url=url)
             self._ask_spec(row, "code")
             return None
@@ -936,8 +1259,9 @@ class Service:
             row["slack_channel"], "Review this step",
             specify.review_blocks(row["id"], step), thread_ts=row["thread_ts"],
         )
+        stored = "WAITING_PRD_APPROVAL" if step == "prd" else step
         self.store.update_specification(
-            row["id"], status=step, seen_ts=_seen_after(ts, row.get("seen_ts")), review_ts=ts,
+            row["id"], status=stored, seen_ts=_seen_after(ts, row.get("seen_ts")), review_ts=ts,
         )
 
     def begin_develop(self, channel: str, message: dict, request_text: str) -> None:
@@ -948,19 +1272,67 @@ class Service:
             self.slack.reply(channel, message["ts"], f"<@{user}> {develop.USAGE}")
             return
         summary = _develop_summary(ticket)
+        limit = agent_limit()
         row = self.store.add_development(
             user, channel, message["ts"], ticket, summary,
-            limit=DEV_POOL_LIMIT, open_statuses=develop.OPEN_STATUSES,
+            limit=limit, open_statuses=develop.OPEN_STATUSES,
+            spec_statuses=specify.BUSY_STATUSES,
         )
-        if row is None:
+        if row["status"] == "queued":
+            position = self.store.development_queue_position(row["id"])
             self.slack.reply(
                 channel, message["ts"],
-                f"<@{user}> {DEV_POOL_LIMIT} developments are already in progress. "
-                "Wait for one to finish, then start again.",
+                f"<@{user}> {ticket} is queued at position {position}. "
+                f"{limit} agents are working. It starts when one finishes.",
             )
             return
         self.slack.reply(channel, message["ts"], develop.plan_post(ticket, summary))
         self._ask_develop(row, "plan")
+
+    def _fill_agent_slot(self) -> None:
+        """The oldest queued specification or development starts when an agent is free."""
+        limit = agent_limit()
+        spec_busy = specify.BUSY_STATUSES
+        dev_busy = develop.OPEN_STATUSES
+        for _ in range(limit):
+            if self.store.agents_busy(spec_busy, dev_busy) >= limit:
+                return
+            spec = self.store.oldest_queued_specification()
+            dev = self.store.oldest_queued_development()
+            if spec is None and dev is None:
+                return
+            spec_first = dev is None or (spec is not None and spec["created_at"] <= dev["created_at"])
+            if spec_first:
+                started = self.store.promote_queued_specification(limit, spec_busy, dev_busy)
+                if started is None:
+                    return
+                self.slack.reply(
+                    started["slack_channel"], started["thread_ts"],
+                    f"An agent is free. Starting {started['brief']}.",
+                )
+                self._launch_specification(started)
+                continue
+            started = self.store.promote_queued_development(limit, dev_busy, spec_busy)
+            if started is None:
+                return
+            self.slack.reply(
+                started["slack_channel"], started["thread_ts"],
+                f"An agent is free. Starting {started['ticket']}.\n\n"
+                + develop.plan_post(started["ticket"], started.get("summary") or started["ticket"]),
+            )
+            self._ask_develop(started, "plan")
+
+    def _release_spec_agent(self, request) -> None:
+        """QA finished, so this specification no longer holds an agent."""
+        if request.auto_mode == "1" and request.status == "failed" and self.store.thread_has_active_request(
+            request.thread_ts or "", except_id=request.id,
+        ):
+            return
+        spec = self.store.specification_by_thread(request.thread_ts or "")
+        if spec is None or spec["status"] not in ("testing", "auto"):
+            return
+        self.store.update_specification(spec["id"], status="finished")
+        self._fill_agent_slot()
 
     def develop_review(self, user_id: str, dev_id: str, decision: str, note: str = "") -> str | None:
         try:
@@ -987,6 +1359,7 @@ class Service:
             text = ("No test. The draft stays for review." if status == "offer_test"
                     else "Skipped. Left with you. No merge request was opened.")
             self.slack.reply(row["slack_channel"], row["thread_ts"], text)
+            self._fill_agent_slot()
             return None
         if decision == "change" and status in develop.REVIEW_STATUSES:
             body = develop.plan_post(row["ticket"], row.get("summary") or row["ticket"])
@@ -1021,6 +1394,7 @@ class Service:
             if error:
                 return error
             self.store.update_development(row["id"], status="testing", mr_url=url)
+            self._fill_agent_slot()
             return None
         return None
 
@@ -1123,16 +1497,18 @@ class Service:
             if row is None:
                 spec = self.store.open_specification(user_id)
                 if spec is None:
-                    self.slack.reply(self.channel, message_ts, f"<@{user_id}> CDO has no fix in progress.")
+                    self.slack.reply(self.channel, message_ts, f"<@{user_id}> No developer task is in progress.")
                     return
-                self.store.update_specification(spec["id"], status="stopped")
-                self.slack.reply(self.channel, message_ts, f"<@{user_id}> CDO stopped. The specification is waiting.")
-                return
+            self.store.update_specification(spec["id"], status="stopped")
+            self.slack.reply(self.channel, message_ts, f"<@{user_id}> Developer task stopped. The specification is waiting.")
+            self._fill_agent_slot()
+            return
             self.store.update_development(row["id"], status="stopped")
-            self.slack.reply(self.channel, message_ts, f"<@{user_id}> CDO stopped. The development is waiting.")
+            self.slack.reply(self.channel, message_ts, f"<@{user_id}> Developer task stopped. The development is waiting.")
+            self._fill_agent_slot()
             return
         self.store.set_bug(bug["id"], "stopped")
-        self.slack.reply(self.channel, message_ts, f"<@{user_id}> CDO stopped. The fix is waiting.")
+        self.slack.reply(self.channel, message_ts, f"<@{user_id}> Developer task stopped. The fix is waiting.")
 
     def _bug_for(self, user_id: str, public_id: str):
         request = self.store.get_public(public_id)
@@ -1241,6 +1617,7 @@ class Service:
                 self.continue_auto(request, bugfix.describe_bug(result))
             if request.ai_part == 2 and request.status not in ("queued", "running"):
                 self._combined_reply(request, result)
+            self._release_spec_agent(request)
             self._refresh_quietly(request)
         self.dispatch()
         self._refresh_queue()

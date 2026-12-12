@@ -1,0 +1,11 @@
+kind: pull_request
+number: 46
+repo: example/shop
+key: SHP-13
+url: https://github.com/example/shop/pull/46
+title: Google search for a flower image
+description: >
+  A person opens Google and searches for a flower image. One image result opens. Nothing is purchased.
+tags: [shop, cart]
+files:
+  - tests/test_amazon_shop_live.py

@@ -1,0 +1,11 @@
+kind: pull_request
+number: 49
+repo: example/shop
+key: SHP-16
+url: https://github.com/example/shop/pull/49
+title: Checkout stops before payment
+description: >
+  The cart has one item. The shopper starts checkout. The flow stops before payment. No card is charged.
+tags: [shop, cart]
+files:
+  - tests/test_amazon_shop_live.py

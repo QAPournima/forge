@@ -1,0 +1,12 @@
+kind: specification
+key: SPEC-20
+title: Leave checkout and keep the cart
+prd:
+  - The shopper reaches the step before payment.
+  - They leave checkout.
+  - The same items are still in the cart.
+  - No card is charged.
+tickets:
+  - key: SHP-20
+    summary: Leave checkout and keep the cart
+pull_request: https://github.com/example/shop/pull/52

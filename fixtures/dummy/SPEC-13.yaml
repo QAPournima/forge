@@ -1,0 +1,11 @@
+kind: specification
+key: SPEC-13
+title: Google search for a flower image
+prd:
+  - A person opens Google and searches for a flower image.
+  - One image result opens.
+  - Nothing is purchased.
+tickets:
+  - key: SHP-13
+    summary: Google search for a flower image
+pull_request: https://github.com/example/shop/pull/46

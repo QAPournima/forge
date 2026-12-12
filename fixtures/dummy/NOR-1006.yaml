@@ -1,0 +1,7 @@
+kind: ticket
+key: NOR-1006
+url: https://jira.example.com/browse/NOR-1006
+summary: Found a likely product bug on QH-1009
+description: >
+  Filed from QH-1009. SHP-13
+tags: [bug]

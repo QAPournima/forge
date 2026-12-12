@@ -1,0 +1,7 @@
+kind: ticket
+key: NOR-1010
+url: https://jira.example.com/browse/NOR-1010
+summary: Found a likely product bug on QH-1013
+description: >
+  Filed from QH-1013. SHP-16
+tags: [bug]

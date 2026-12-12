@@ -1,0 +1,12 @@
+kind: specification
+key: SPEC-19
+title: Add a second item to the cart
+prd:
+  - The cart already holds one item.
+  - The shopper adds a second item.
+  - The cart count becomes 2.
+  - No order is placed.
+tickets:
+  - key: SHP-19
+    summary: Add a second item to the cart
+pull_request: https://github.com/example/shop/pull/51

@@ -1,0 +1,11 @@
+kind: pull_request
+number: 51
+repo: example/shop
+key: SHP-19
+url: https://github.com/example/shop/pull/51
+title: Add a second item to the cart
+description: >
+  The cart already holds one item. The shopper adds a second item. The cart count becomes 2. No order is placed.
+tags: [shop, cart]
+files:
+  - tests/test_amazon_shop_live.py

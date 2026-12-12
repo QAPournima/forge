@@ -1,0 +1,12 @@
+kind: specification
+key: SPEC-16
+title: Checkout stops before payment
+prd:
+  - The cart has one item.
+  - The shopper starts checkout.
+  - The flow stops before payment.
+  - No card is charged.
+tickets:
+  - key: SHP-16
+    summary: Checkout stops before payment
+pull_request: https://github.com/example/shop/pull/49

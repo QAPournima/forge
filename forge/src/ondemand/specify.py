@@ -42,8 +42,9 @@ def lookup(text: str) -> dict | None:
     return None
 
 
-def prd_post(brief: str, note: str = "") -> str:
+def prd_post(brief: str, note: str = "", page_url: str = "") -> str:
     adjusted = f"Adjusted for your note: {note}\n\n" if note else ""
+    link = ["", f"• PRD page: <{page_url}|open>"] if page_url else []
     demo = lookup(brief)
     if demo:
         lines = "\n".join(f"• {line}" for line in demo["prd"])
@@ -53,6 +54,7 @@ def prd_post(brief: str, note: str = "") -> str:
             "",
             "*PRD*",
             lines,
+            *link,
             "• Scope stays on this change. Nothing is pushed.",
             "• The ticket agent writes the tickets after you approve.",
         ])
@@ -65,6 +67,7 @@ def prd_post(brief: str, note: str = "") -> str:
         "",
         "*PRD*",
         f"• Outcome: {brief}",
+        *link,
         "• Scope stays on this change. Nothing is pushed.",
         "• The ticket agent writes the tickets after you approve.",
     ])
@@ -133,13 +136,16 @@ def review_blocks(spec_id: int, step: str) -> list[dict]:
         "code": ("Review this pull request. Approve to offer QA, Change to add details, or Skip.", "Approve draft"),
     }
     ask, yes = labels[step]
+    elements = [
+        _button("specify_yes", yes, value),
+        _button("specify_change", "Change", value),
+        _button("specify_skip", "Skip", value),
+    ]
+    if step == "prd":
+        elements.insert(1, _button("specify_regenerate", "Regenerate", value))
     return [
         {"type": "section", "text": {"type": "mrkdwn", "text": ask}},
-        {"type": "actions", "elements": [
-            _button("specify_yes", yes, value),
-            _button("specify_change", "Change", value),
-            _button("specify_skip", "Skip", value),
-        ]},
+        {"type": "actions", "elements": elements},
     ]
 
 
@@ -167,7 +173,9 @@ def _button(action: str, label: str, value: str) -> dict:
     }
 
 
-ACTIONS = {"specify_yes", "specify_change", "specify_skip", "specify_test", "specify_no"}
+ACTIONS = {"specify_yes", "specify_change", "specify_regenerate", "specify_skip", "specify_test", "specify_no"}
 REVIEW_STATUSES = ("prd", "tickets", "code")
 NOTE_STATUSES = {"prd": "note_prd", "tickets": "note_tickets", "code": "note_code"}
-OPEN_STATUSES = ("prd", "tickets", "code", "note_prd", "note_tickets", "note_code", "offer_qa", "auto")
+OPEN_STATUSES = ("prd", "WAITING_PRD_APPROVAL", "tickets", "code", "note_prd", "note_tickets", "note_code", "offer_qa", "auto")
+# testing still holds an agent. Reaching QA is not the same as the agent being free.
+BUSY_STATUSES = OPEN_STATUSES + ("testing",)

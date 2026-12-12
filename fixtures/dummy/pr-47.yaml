@@ -1,0 +1,11 @@
+kind: pull_request
+number: 47
+repo: example/shop
+key: SHP-14
+url: https://github.com/example/shop/pull/47
+title: Amazon search for a baby walker, filtered by price
+description: >
+  A shopper searches Amazon for a baby walker. A price filter is applied. The results stay inside that price. No order is placed.
+tags: [shop, cart]
+files:
+  - tests/test_amazon_shop_live.py

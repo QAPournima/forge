@@ -1,0 +1,12 @@
+kind: specification
+key: SPEC-17
+title: Add a product to the cart
+prd:
+  - The shopper opens a product page.
+  - They add that product to the cart.
+  - The cart count becomes 1.
+  - No order is placed.
+tickets:
+  - key: SHP-17
+    summary: Add a product to the cart
+pull_request: https://github.com/example/shop/pull/50

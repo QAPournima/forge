@@ -273,11 +273,21 @@ def test_a_matching_phone_validate_waits_for_the_plan_job(tmp_path):
     assert "plan job" in slack.replies[-1]["text"]
 
 
-def test_one_person_gets_at_most_five_plans_an_hour(tmp_path):
+def test_a_local_plan_is_not_stopped_after_five(tmp_path):
+    svc, gitlab, slack = watching(tmp_path)
+    svc.validator.plan_locally = lambda text: {}
+    for i in range(6):
+        ask(svc, slack, f"qualityhub validate {MR} storefront web", ts=f"20{i + 1}.000001")
+    assert gitlab.created == []
+    assert not any("plans in the last hour" in reply["text"] for reply in slack.replies)
+
+
+def test_a_sixth_plan_still_starts(tmp_path):
     svc, gitlab, slack = watching(tmp_path)
     for i in range(6):
         ask(svc, slack, f"qualityhub validate {MR} storefront web", ts=f"10{i + 1}.000001")
-    assert len(gitlab.created) == 5 and "5 plans in the last hour" in slack.replies[-1]["text"]
+    assert len(gitlab.created) == 6
+    assert not any("plans in the last hour" in reply["text"] for reply in slack.replies)
 
 
 def test_a_store_error_after_the_pipeline_does_not_start_another(tmp_path):

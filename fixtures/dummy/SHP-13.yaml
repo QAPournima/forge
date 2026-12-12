@@ -1,0 +1,8 @@
+kind: ticket
+key: SHP-13
+url: https://jira.example.com/browse/SHP-13
+summary: Google search for a flower image
+description: >
+  A person opens Google and searches for a flower image. One image result opens. Nothing is purchased.
+tags: [shop, cart]
+pull_request: https://github.com/example/shop/pull/46

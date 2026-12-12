@@ -15,9 +15,27 @@ REVIEW_CHANNEL_ID = os.environ.get("SLACK_CHANNEL", "C0000000000")
 # Three QA runs share the web pool. A fourth stays queued until one finishes.
 # A phone job still uses its own pool of one device.
 QA_POOL_LIMIT = 3
-DEV_POOL_LIMIT = 3
 SPEC_POOL_LIMIT = 3
 WEB_POOL_LIMIT = QA_POOL_LIMIT
+# Development agents run in parallel for every user. Unset means 2. A company
+# raises FORGE_AGENT_LIMIT. 25 is the cap so CI is not given more jobs than that.
+AGENT_LIMIT_DEFAULT = 2
+AGENT_LIMIT_MAX = 25
+
+
+def agent_limit(env: dict | None = None) -> int:
+    """How many development tasks run at once. The next one waits for a free agent."""
+    source = os.environ if env is None else env
+    raw = str(source.get("FORGE_AGENT_LIMIT", "")).strip()
+    if not raw:
+        return AGENT_LIMIT_DEFAULT
+    try:
+        value = int(raw)
+    except ValueError:
+        return AGENT_LIMIT_DEFAULT
+    if value < 1:
+        return 1
+    return min(value, AGENT_LIMIT_MAX)
 # Two transient failures are requeued. The third fails the request.
 MAX_TRANSIENT_FAILURES = 2
 

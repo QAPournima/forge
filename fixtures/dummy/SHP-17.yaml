@@ -1,0 +1,8 @@
+kind: ticket
+key: SHP-17
+url: https://jira.example.com/browse/SHP-17
+summary: Add a product to the cart
+description: >
+  The shopper opens a product page. They add that product to the cart. The cart count becomes 1. No order is placed.
+tags: [shop, cart]
+pull_request: https://github.com/example/shop/pull/50

@@ -1,0 +1,8 @@
+kind: ticket
+key: SHP-14
+url: https://jira.example.com/browse/SHP-14
+summary: Amazon search for a baby walker, filtered by price
+description: >
+  A shopper searches Amazon for a baby walker. A price filter is applied. The results stay inside that price. No order is placed.
+tags: [shop, cart]
+pull_request: https://github.com/example/shop/pull/47

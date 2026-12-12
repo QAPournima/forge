@@ -42,7 +42,7 @@ In the channel:
 - `qualityhub validate https://github.com/example/shop/pull/42` reads the same pair.
 - `qualityhub develop NOR-1042` builds that ticket first, opens a local draft merge request, then asks to test it. A failure continues to create bug, fix, and retest.
 - `qualityhub specify SPEC-12` reads the demo specification "Public shop visit on amazon.com", writes the PRD and ticket NOR-1042, then opens draft pull request `example/shop#42`. Yes runs QA on that change. A bug is fixed and the loop runs again. Enable auto mode on the start card to run that loop without an approval stop. The same checkbox is on the `qualityhub` form and the `qualityhub validate` form. Leave it off to keep each review.
-- Other demo specifications: `SPEC-18` (cart total, HAR-220, pull 43), `SPEC-24` (headphones stay in the cart, LUM-318, pull 44), `SPEC-31` (leave before payment, ATL-77, pull 45). Three specifications can be open at once.
+- Other demo specifications: `SPEC-13` Google flower image, `SPEC-14` Amazon baby walker filtered by price, `SPEC-15` empty cart, `SPEC-16` checkout before payment, `SPEC-17` add a product, `SPEC-19` add a second item, `SPEC-20` leave checkout and keep the cart. Also `SPEC-18` (cart total, HAR-220, pull 43), `SPEC-24` (headphones stay in the cart, LUM-318, pull 44), `SPEC-31` (leave before payment, ATL-77, pull 45). Three specifications can be open at once.
 - Up to 3 QA sessions run at once. A fourth waits until one finishes. Up to 3 developments can be open at once. A fourth asks you to wait. A development that starts its tests uses a QA slot.
 - Other demo tickets: `HAR-220` (cart total), `LUM-318` (headphones stay in the cart), `ATL-77` (leave before payment). Each has its own draft pull request, `example/shop#43` to `#45`, and covers the same shop test.
 
@@ -60,7 +60,7 @@ Create an app at https://api.slack.com/apps. QualityHub listens with Socket Mode
 | App-level token (`xapp-`) | `SLACK_APP_TOKEN` | Basic Information → App-Level Tokens, scope `connections:write` |
 | Signing secret | `SLACK_SIGNING_SECRET` | Basic Information. Used if you also set a Request URL |
 | Channel id | `SLACK_CHANNEL` | Channel details. The bot must be invited |
-| Channel name | `SLACK_CHANNEL_NAME` | Shown in messages, for example `quality_hub` |
+| Channel name | `SLACK_CHANNEL_NAME` | Shown in messages, for example `forge_flow` |
 | Public address | `PUBLIC_URL` | Links in the thread. `http://127.0.0.1:8010` works on that machine only |
 
 Bot token scopes: `chat:write`, `channels:history`, `reactions:write`, `users:read`.
