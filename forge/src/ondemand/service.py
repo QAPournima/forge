@@ -126,6 +126,7 @@ class Service:
         self.cancel_link = None  # cancel_link(request) -> signed cancel url, sent only to the requester
         self._progress = {}  # job id -> latest test counts shown on the card
         self._progress_at = {}  # job id -> when the counts were last read
+        self._launching: set[int] = set()
 
     @property
     def phone(self):
@@ -1023,34 +1024,45 @@ class Service:
         self._ask_spec(row, "prd")
 
     def _run_spec_auto(self, row: dict) -> str | None:
-        self.store.update_specification(row["id"], status="auto", auto_mode="1")
-        learned = self._lesson_lines(None)
-        earlier = f" Learned earlier: {learned[-1]}" if learned else ""
-        page = self._publish_prd(row, approved=True)
-        self._remember_slice(row, page.get("ai_spec") or {})
-        self.slack.reply(
-            row["slack_channel"], row["thread_ts"],
-            "Auto mode is on. Agents run the PRD, tickets, code, QA, bug, fix, and retest "
-            f"without waiting for approval.{earlier}",
-        )
-        self.slack.reply(
-            row["slack_channel"], row["thread_ts"],
-            specify.prd_post(row["brief"], page_url=page.get("url") or ""),
-        )
-        self.slack.reply(row["slack_channel"], row["thread_ts"], specify.tickets_post(row["id"], row["brief"]))
-        key, url, ticket_text = specify.draft_target(row["id"], row["brief"])
-        self.slack.reply(
-            row["slack_channel"], row["thread_ts"],
-            self._code_message(row, url),
-        )
-        self.store.update_specification(row["id"], mr_url=url)
-        error = self._queue_validation(
-            row["slack_channel"], row["requester"], row["thread_ts"], key, url, ticket_text,
-            self.suite.team_id, "auto", ["web"], auto=True,
-        )
-        if error is None:
-            self.store.update_specification(row["id"], status="testing")
-        return error
+        self._launching.add(row["id"])
+        try:
+            self.store.update_specification(row["id"], status="auto", auto_mode="1")
+            learned = self._lesson_lines(None)
+            earlier = f" Learned earlier: {learned[-1]}" if learned else ""
+            page = self._publish_prd(row, approved=True)
+            self._remember_slice(row, page.get("ai_spec") or {})
+            self.slack.reply(
+                row["slack_channel"], row["thread_ts"],
+                "Auto mode is on. Agents run the PRD, tickets, code, QA, bug, fix, and retest "
+                f"without waiting for approval.{earlier}",
+            )
+            self.slack.reply(
+                row["slack_channel"], row["thread_ts"],
+                specify.prd_post(row["brief"], page_url=page.get("url") or ""),
+            )
+            self.slack.reply(row["slack_channel"], row["thread_ts"], specify.tickets_post(row["id"], row["brief"]))
+            key, url, ticket_text = specify.draft_target(row["id"], row["brief"])
+            self.slack.reply(
+                row["slack_channel"], row["thread_ts"],
+                self._code_message(row, url),
+            )
+            self.store.update_specification(row["id"], mr_url=url)
+            error = self._queue_validation(
+                row["slack_channel"], row["requester"], row["thread_ts"], key, url, ticket_text,
+                self.suite.team_id, "auto", ["web"], auto=True,
+            )
+            if error is None:
+                self.store.update_specification(row["id"], status="testing")
+                return None
+            self.store.update_specification(row["id"], status="stopped")
+            self.slack.reply(
+                row["slack_channel"], row["thread_ts"],
+                f"{row['brief']} did not start QA, so this agent is free for the next run.",
+            )
+            self._fill_agent_slot()
+            return error
+        finally:
+            self._launching.discard(row["id"])
 
     def continue_auto(self, request, details: str) -> None:
         """One unattended fix and retest. A failed retest stops and keeps the lesson."""
@@ -1294,7 +1306,8 @@ class Service:
         limit = agent_limit()
         spec_busy = specify.BUSY_STATUSES
         dev_busy = develop.OPEN_STATUSES
-        for _ in range(limit):
+        # A review card does not stay busy, so keep starting until the pool is full.
+        for _ in range(100):
             if self.store.agents_busy(spec_busy, dev_busy) >= limit:
                 return
             spec = self.store.oldest_queued_specification()
@@ -1321,6 +1334,16 @@ class Service:
                 + develop.plan_post(started["ticket"], started.get("summary") or started["ticket"]),
             )
             self._ask_develop(started, "plan")
+
+    def _release_idle_spec_agents(self) -> None:
+        """auto or testing with no queued or running QA is not an agent at work."""
+        for row in self.store.specifications_with_status(("auto", "testing")):
+            if row["id"] in self._launching:
+                continue
+            if self.store.thread_has_active_request(row.get("thread_ts") or ""):
+                continue
+            self.store.update_specification(row["id"], status="finished")
+        self._fill_agent_slot()
 
     def _release_spec_agent(self, request) -> None:
         """QA finished, so this specification no longer holds an agent."""
@@ -1619,6 +1642,7 @@ class Service:
                 self._combined_reply(request, result)
             self._release_spec_agent(request)
             self._refresh_quietly(request)
+        self._release_idle_spec_agents()
         self.dispatch()
         self._refresh_queue()
         try:

@@ -99,11 +99,13 @@ def main(argv: list[str] | None = None) -> None:
 
     def poll_loop() -> None:
         interval = int(os.environ.get("POLL_SECONDS", "20"))
-        while not stop.wait(interval):
+        while not stop.is_set():
             try:
                 service.poll()
             except Exception:
                 logging.getLogger("ondemand").exception("poll failed")
+            if stop.wait(interval):
+                return
 
     def watch_loop() -> None:
         interval = int(os.environ.get("WATCH_SECONDS", "5"))

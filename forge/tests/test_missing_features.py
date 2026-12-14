@@ -288,26 +288,19 @@ def test_specify_reads_the_dummy_specification(tmp_path):
     assert "SPEC-12" in slack.replies[-1]["text"]
 
 
-def test_a_fourth_specification_waits_until_an_agent_is_free(tmp_path, monkeypatch):
-    monkeypatch.setenv("FORGE_AGENT_LIMIT", "3")
+def test_a_prd_waiting_for_approval_does_not_block_the_next_specification(tmp_path, monkeypatch):
+    monkeypatch.setenv("FORGE_AGENT_LIMIT", "1")
     slack = ChannelSlack()
     svc = Service(Store(tmp_path / "qh.sqlite"), FakeGitLab(), slack)
-    started = []
-    for number, brief in enumerate(("Leave before payment", "Keep the cart total", "Headphones stay in the cart"), start=1):
-        svc.begin_specify(REVIEW_CHANNEL_ID, {"user": "U_ANA", "ts": f"20{number}.0"}, brief)
-        spec_id = slack.posts[-1]["blocks"][-1]["elements"][0]["value"]
-        assert _start_spec(svc, slack, spec_id, slack.posts[-1]["ts"]) is None
-        started.append(spec_id)
-    assert len(svc.store.specifications_awaiting()) == 3
-    svc.begin_specify(REVIEW_CHANNEL_ID, {"user": "U_ANA", "ts": "204.0"}, "A fourth specification")
-    spec_id = slack.posts[-1]["blocks"][-1]["elements"][0]["value"]
-    assert _start_spec(svc, slack, spec_id, slack.posts[-1]["ts"]) is None
-    queued = svc.store.specification(int(spec_id))
-    assert queued["status"] == "queued"
-    assert "queued at position 1" in slack.replies[-1]["text"]
-    assert svc.specify_review("U_ANA", started[0], "skip") is None
-    assert svc.store.specification(int(spec_id))["status"] == "WAITING_PRD_APPROVAL"
-    assert any("An agent is free. Starting A fourth specification." in reply["text"] for reply in slack.replies)
+    svc.begin_specify(REVIEW_CHANNEL_ID, {"user": "U_ANA", "ts": "201.0"}, "Leave before payment")
+    first = slack.posts[-1]["blocks"][-1]["elements"][0]["value"]
+    assert _start_spec(svc, slack, first, slack.posts[-1]["ts"]) is None
+    assert svc.store.specification(int(first))["status"] == "WAITING_PRD_APPROVAL"
+    svc.begin_specify(REVIEW_CHANNEL_ID, {"user": "U_ANA", "ts": "202.0"}, "A second specification")
+    second = slack.posts[-1]["blocks"][-1]["elements"][0]["value"]
+    assert _start_spec(svc, slack, second, slack.posts[-1]["ts"]) is None
+    assert svc.store.specification(int(second))["status"] == "WAITING_PRD_APPROVAL"
+    assert not any("queued at position" in reply["text"] for reply in slack.replies)
 
 
 def test_auto_specifications_keep_their_agent_until_qa_finishes(tmp_path, monkeypatch):
@@ -326,6 +319,60 @@ def test_auto_specifications_keep_their_agent_until_qa_finishes(tmp_path, monkey
     svc.store.update_specification(int(ids[0]), status="finished")
     svc._fill_agent_slot()
     assert svc.store.specification(int(ids[3]))["status"] == "testing"
+
+
+def test_an_auto_spec_with_no_qa_run_frees_the_agent(tmp_path, monkeypatch):
+    monkeypatch.setenv("FORGE_AGENT_LIMIT", "3")
+    slack = ChannelSlack()
+    svc = Service(Store(tmp_path / "qh.sqlite"), FakeGitLab(), slack)
+    held = svc.store.add_specification("U_ANA", REVIEW_CHANNEL_ID, "t-held", "SPEC-13", status="auto")
+    svc.store.update_specification(held["id"], auto_mode="1")
+    waiting = svc.store.add_specification("U_ANA", REVIEW_CHANNEL_ID, "t-next", "SPEC-16", status="queued")
+    svc.store.update_specification(waiting["id"], auto_mode="1")
+    svc._release_idle_spec_agents()
+    assert svc.store.specification(held["id"])["status"] == "finished"
+    assert svc.store.specification(waiting["id"])["status"] == "testing"
+    assert any("An agent is free. Starting SPEC-16." in reply["text"] for reply in slack.replies)
+
+
+def test_a_testing_spec_with_a_live_run_keeps_its_agent(tmp_path):
+    slack = ChannelSlack()
+    svc = Service(Store(tmp_path / "qh.sqlite"), FakeGitLab(), slack)
+    row = svc.store.add_specification("U_ANA", REVIEW_CHANNEL_ID, "t-live", "SPEC-14", status="testing")
+    svc.store.create(
+        "U_ANA", REVIEW_CHANNEL_ID, "t-live", None, canary_suite(),
+        team="messaging", thread_ts="t-live", plan_ticket="SHP-14",
+    )
+    svc._release_idle_spec_agents()
+    assert svc.store.specification(row["id"])["status"] == "testing"
+
+
+def test_a_failed_auto_start_lets_the_queued_spec_start(tmp_path, monkeypatch):
+    monkeypatch.setenv("FORGE_AGENT_LIMIT", "1")
+    slack = ChannelSlack()
+    svc = Service(Store(tmp_path / "qh.sqlite"), FakeGitLab(), slack)
+    calls = {"n": 0}
+
+    def fail_once(*_args, **_kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            waiting = svc.store.add_specification(
+                "U_ANA", REVIEW_CHANNEL_ID, "t-next", "SPEC-16", status="queued",
+            )
+            svc.store.update_specification(waiting["id"], auto_mode="1")
+            return "QA did not start."
+        return None
+
+    svc._queue_validation = fail_once
+    svc.begin_specify(REVIEW_CHANNEL_ID, {"user": "U_ANA", "ts": "501.0"}, "SPEC-13")
+    first = slack.posts[-1]["blocks"][-1]["elements"][0]["value"]
+    assert _start_spec(svc, slack, first, auto=True) is None
+    assert svc.store.specification(int(first))["status"] == "stopped"
+    started = [row for row in (
+        svc.store.specification_by_thread("t-next"),
+    ) if row]
+    assert started and started[0]["status"] == "testing"
+    assert any("this agent is free" in reply["text"] for reply in slack.replies)
 
 
 def test_a_failed_auto_run_frees_the_agent_when_the_retest_is_not_running(tmp_path):

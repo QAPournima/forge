@@ -556,6 +556,17 @@ class Store:
             )
             self.conn.commit()
 
+    def specifications_with_status(self, statuses: tuple[str, ...]) -> list[dict]:
+        if not statuses:
+            return []
+        marks = ",".join("?" * len(statuses))
+        with self._lock:
+            rows = self.conn.execute(
+                f"SELECT * FROM specifications WHERE status IN ({marks}) ORDER BY id",
+                statuses,
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def specifications_awaiting(self) -> list[dict]:
         with self._lock:
             rows = self.conn.execute(

@@ -177,5 +177,6 @@ ACTIONS = {"specify_yes", "specify_change", "specify_regenerate", "specify_skip"
 REVIEW_STATUSES = ("prd", "tickets", "code")
 NOTE_STATUSES = {"prd": "note_prd", "tickets": "note_tickets", "code": "note_code"}
 OPEN_STATUSES = ("prd", "WAITING_PRD_APPROVAL", "tickets", "code", "note_prd", "note_tickets", "note_code", "offer_qa", "auto")
-# testing still holds an agent. Reaching QA is not the same as the agent being free.
-BUSY_STATUSES = OPEN_STATUSES + ("testing",)
+# A card waiting for Approve or a note is not an agent at work. The pool is
+# the runs that are in auto mode or QA. Those finish, and the next queued run starts.
+BUSY_STATUSES = ("auto", "testing")
