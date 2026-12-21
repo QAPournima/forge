@@ -185,7 +185,7 @@
         <li><span>4</span><strong>Next</strong><em>bug, or add details</em></li>
       </ol>
       <p class="sub">Demo specifications: SPEC-13 is a Google search for a flower image. SPEC-14 is an Amazon search for a baby walker, then a price filter. SPEC-15 is an empty cart. SPEC-16 is checkout that stops before payment. SPEC-17 adds one product. SPEC-19 adds a second item. SPEC-20 leaves checkout and keeps the cart. SPEC-12, SPEC-18, SPEC-24, and SPEC-31 stay the earlier shop visits.</p>
-      <p class="sub">Every flow starts in Slack. The next step is the requirement, the ticket, or the merge request. <code>qualityhub specify</code> posts a start card. Enable auto mode is on that card. The checkbox does not run anything by itself. Start reads it. What is new is the PRD page, published before tickets. One half is for a person to read. The other half is the spec the agents follow. Ticked, Start approves that page and continues the same loop: tickets, code, the merge request, QA, the bug, the fix, and one retest. Left empty, Approve re-reads the page, then each later step still waits. From FORGE the run goes to GitHub CI, then Playwright for web, native mobile on a laptop-connected phone, and the LLM gateway. Everything lands in one report. A likely product bug can be filed and handed to a dev workflow. The fix merge request comes back into FORGE and validation starts again.</p>
+      <p class="sub">Every flow starts in Slack. <code>qualityhub specify</code> posts a start card in the thread. That card has Enable auto mode. The checkbox does not run anything by itself. Start reads it. What is new is the PRD page, published before tickets. One half is for a person to read. The other half is the spec the agents follow. Ticked, Start approves that page and continues the same loop: tickets, code, the merge request, QA, the bug, the fix, and one retest. Left empty, Approve re-reads the page, then each later step still waits. From FORGE the run goes to GitHub CI, then Playwright for web, native mobile on a laptop-connected phone, and the LLM gateway. Everything lands in one report. A likely product bug can be filed and handed to a dev workflow. The fix merge request comes back into FORGE and validation starts again.</p>
       <div class="arch" aria-label="Live architecture flow starting in Slack, then requirements, PRD and tickets, through FORGE and auto mode, then Jira, GitHub CI, Playwright, native mobile and LLMs to a report, and from the fix merge request back into validation">
         <p class="arch-live"><span class="arch-dot"></span> Live data flow</p>
         <div class="arch-board">
@@ -484,7 +484,7 @@
         </article>
         <article class="card">
           <h3>Develop first, then test</h3>
-          <p>Post <code>qualityhub develop &lt;ticket&gt;</code>. The change and the merge request come before the first test. Three developments can be open at once. A failure joins the validate flow at the bug.</p>
+          <p>Post <code>qualityhub develop &lt;ticket&gt;</code>. The change and the merge request come before the first test. Specifications and developments share the agent pool, so a task past the limit waits until an agent finishes. A failure joins the validate flow at the bug.</p>
           <ol class="flow">
             <li>
               <h3><span>1</span>Plan the change</h3>
@@ -971,7 +971,9 @@
           <p class="kicker">In training</p>
           <h3>From a specification</h3>
           <ul>
-            <li><code>qualityhub specify</code> posts the start card in the thread</li>
+            <li><code>qualityhub specify SPEC-13</code> posts the start card in the thread</li>
+            <li>The fourth specification waits. It starts when an agent finishes</li>
+            <li>Change or Regenerate writes the next version of the same PRD</li>
             <li>Enable auto mode is a checkbox on that card. Start reads it</li>
             <li>The new step is the PRD page: a person reads one half, the agents follow the other</li>
             <li>Ticked: that page is approved, then tickets, code, QA, the bug, the fix, and one retest</li>

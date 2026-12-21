@@ -1,0 +1,7 @@
+kind: ticket
+key: NOR-1014
+url: https://jira.example.com/browse/NOR-1014
+summary: Found a likely product bug on QH-1019
+description: >
+  Filed from QH-1019. SHP-15
+tags: [bug]

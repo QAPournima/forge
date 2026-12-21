@@ -1,0 +1,7 @@
+kind: ticket
+key: NOR-1018
+url: https://jira.example.com/browse/NOR-1018
+summary: Found a likely product bug on QH-1026
+description: >
+  Filed from QH-1026. HAR-220
+tags: [bug]
