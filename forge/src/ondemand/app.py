@@ -341,6 +341,8 @@ def create_app(service, signing_secret: str, run_secret: str = "", requester_id:
         background(work_and_answer)
         return Response(status_code=200)
 
+    from ondemand.admin import mount_admin
+    mount_admin(app, service)
     return app
 
 

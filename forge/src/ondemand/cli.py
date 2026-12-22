@@ -29,8 +29,11 @@ def build_service() -> Service:
             runs_dir=runs_dir(),
             base_url=os.environ.get("PUBLIC_URL", "http://127.0.0.1:8000"),
         )
+    store = Store(database)
+    from ondemand.admin import bootstrap_admin
+    bootstrap_admin(store)
     return Service(
-        store=Store(database),
+        store=store,
         gitlab=GitLabClient(
             os.environ.get("GITLAB_TOKEN", ""),
             os.environ.get("GITLAB_API_BASE", "https://ci.example.com/api/v4"),

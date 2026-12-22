@@ -236,6 +236,8 @@ class Store:
             if column not in spec_columns:
                 self.conn.execute(f"ALTER TABLE specifications ADD COLUMN {column} TEXT")
         self.conn.commit()
+        from ondemand.migrate import apply_migrations
+        apply_migrations(self.conn)
 
     def by_form(self, channel: str, message_ts: str) -> Request | None:
         with self._lock:

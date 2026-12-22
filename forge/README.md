@@ -116,6 +116,14 @@ Azure Boards and TFS accept a work item URL (`_workitems/edit/123`) or `AB#123` 
 
 To add another tool, add a function with the same return shape as `read_jira` or `read_github` in `src/ondemand/providers.py` and register it in `_TICKETS` or `_CHANGES`. The Slack sentence uses the `tool` name you return, so the thread does not stay worded for Jira or GitHub.
 
+## Admin control centre
+
+Milestone 1 adds a signed-in overview at `PUBLIC_URL/admin`. Set `FORGE_ADMIN_EMAIL` and `FORGE_ADMIN_PASSWORD` in `.env`, then restart serve. The password is stored as a hash. It is never returned by the API.
+
+The overview counts organisations, users, requests, jobs, specifications, developments, and support cases already in SQLite. Token usage and estimated AI cost stay unrecorded until a provider is configured. Slack commands are unchanged.
+
+Communication tools, engineering tools, AI providers, and MCP servers are separate integration categories. Later connections share this organisation and permission layer.
+
 ## Keep the bot listening
 
 The process has to stay running. It polls the channel every `WATCH_SECONDS` (5) and, when `SLACK_APP_TOKEN` is set, holds the Socket Mode connection for button clicks.
