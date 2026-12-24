@@ -1,8 +1,12 @@
 .venv/
 state/
+.forge/
+.mcp.json
+opencode.json
 .env
 __pycache__/
 *.pyc
 .pytest_cache/
 *.egg-info/
+editors/vscode/*.vsix
 .gitlab-ci.yml

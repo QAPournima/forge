@@ -13,6 +13,8 @@ from ondemand.catalog import REVIEW_CHANNEL_ID, REVIEW_CHANNEL_NAME
 from ondemand.gitlab import GitLabClient
 from ondemand.runners import LocalRunner
 from ondemand.service import Service
+from ondemand.chat_router import ChatRouter
+from ondemand.ide_chat import IdeChat
 from ondemand.slack_api import SlackClient
 from ondemand.teams_chat import TeamsChat
 from ondemand.store import Store
@@ -38,7 +40,7 @@ def build_service() -> Service:
             os.environ.get("GITLAB_TOKEN", ""),
             os.environ.get("GITLAB_API_BASE", "https://ci.example.com/api/v4"),
         ),
-        slack=_chat_client(),
+        slack=ChatRouter(_chat_client(), IdeChat(store)),
         channel=os.environ.get("SLACK_CHANNEL", REVIEW_CHANNEL_ID),
         runner=runner,
         public_url=os.environ.get("PUBLIC_URL", ""),
@@ -70,7 +72,11 @@ def main(argv: list[str] | None = None) -> None:
     import sys
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    command = (argv if argv is not None else sys.argv)[1] if len(argv or sys.argv) > 1 else "serve"
+    args = argv if argv is not None else sys.argv
+    command = args[1] if len(args) > 1 else "serve"
+    if command not in {"serve", "form", "tick"}:
+        from ondemand.ide_cli import main as ide_main
+        raise SystemExit(ide_main(args[1:]))
     service = build_service()
     run_secret = os.environ.get("RUN_SECRET", "")
     base = os.environ.get("PUBLIC_URL", "http://127.0.0.1:8000").rstrip("/")

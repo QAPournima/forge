@@ -71,6 +71,49 @@ Interactivity: turn it on. With Socket Mode you do not need a Request URL. If yo
 
 `RUN_SECRET` is any long random string. It signs cancel links.
 
+## IDE command line
+
+Launch FORGE from the terminal the same way Claude or OpenCode starts. Slack commands stay as they are. IDE messages stay on this machine and are not posted to Slack.
+
+Mac:
+
+```bash
+chmod +x bin/forge bin/qualityhub
+bin/forge
+```
+
+Windows:
+
+```bat
+bin\forge.cmd
+```
+
+If that terminal already belongs to an open Claude, OpenCode, or Cursor session, FORGE attaches the workflow to that session. If no LLM session is open, FORGE starts its own session. `forge --standalone` keeps a FORGE-only session. `forge --attach claude` attaches on purpose.
+
+In Cursor or VS Code, click the FORGE button in the top right of the editor, or the FORGE item on the status bar. That opens the FORGE panel, with the same chat box as the terminal. `bin/forge` opens that chat box in the terminal. The extension is `editors/vscode`.
+
+When the session starts, the AI-DLC stays in its own pane beside the terminal, the same way the list of open terminal sessions stays separate. It shows the signed-in role, the current step, requests at a time, duration, and the six stages. The session terminal keeps only the session text, so copying those lines does not copy the sidebar. `exit` leaves the session. `forge aidlc` opens that session. `forge aidlc SPEC-12` starts only the first stage the role can run, then waits. Owner and Super Admin can run and approve. Developer can run and cannot approve. Viewer can view the flow. Usage stays Not recorded until a call is stored. Set `FORGE_SESSION_EMAIL` and `FORGE_SESSION_PASSWORD` to the same account used on the Admin portal. If those are missing or incorrect, FORGE asks for the email and password and does not open a session until sign-in succeeds. Run `bin/forge` from the `forge` folder.
+
+Inside the session:
+
+```text
+specify SPEC-12
+start
+approve
+status
+test the 123
+```
+
+A typed requirement such as `test the 123` starts specify with that brief.
+
+Type `/` for quick commands: `/help`, `/exit`, `/quit`, `/q`, `/model`, `/status`, `/aidlc`, `/session`, and `/clear`.
+
+One command still works: `bin/forge specify SPEC-12`. The older `qualityhub` launchers stay available.
+
+The same sentences as Slack work here: `qualityhub`, `qualityhub validate`, `qualityhub develop`, `qualityhub specify`, and `qualityhub support`. Slack buttons are not in the terminal, so reviews use `start`, `start --auto`, `approve`, `yes`, `no`, `change: ...`, `skip`, and `details`.
+
+`forge` starts the local server when it is not already running. `PUBLIC_URL` is the running server, default `http://127.0.0.1:8010`. `FORGE_IDE_USER` names the requester. Set `FORGE_IDE_TOKEN` only when the IDE call is not from this machine. Set `FORGE_PYTHON` when the virtualenv is not `.venv`. An attached session can also call the MCP tools `forge_command` and `forge_status`. Reload MCP in Claude or OpenCode if those tools are not visible yet. VS Code and Cursor can run the tasks in `.vscode/tasks.json`.
+
 ## Real Jira, GitHub, or GitLab
 
 Change only these values. Do not change the Slack command.
@@ -116,13 +159,19 @@ Azure Boards and TFS accept a work item URL (`_workitems/edit/123`) or `AB#123` 
 
 To add another tool, add a function with the same return shape as `read_jira` or `read_github` in `src/ondemand/providers.py` and register it in `_TICKETS` or `_CHANGES`. The Slack sentence uses the `tool` name you return, so the thread does not stay worded for Jira or GitHub.
 
-## Admin control centre
+## FORGE Admin control centre
 
-Milestone 1 adds a signed-in overview at `PUBLIC_URL/admin`. Set `FORGE_ADMIN_EMAIL` and `FORGE_ADMIN_PASSWORD` in `.env`, then restart serve. The password is stored as a hash. It is never returned by the API.
+Milestone 1 adds a signed-in Home page at `PUBLIC_URL/admin`. Set `FORGE_ADMIN_EMAIL` and `FORGE_ADMIN_PASSWORD` in `.env`, then restart serve. The password is stored as a hash. It is never returned by the API.
 
-The overview counts organisations, users, requests, jobs, specifications, developments, and support cases already in SQLite. Token usage and estimated AI cost stay unrecorded until a provider is configured. Slack commands are unchanged.
+Home shows summary cards for requests, agent executions, users, and failed executions. Work is a bar chart, request status is a donut chart, and Work also appears as a table with each row’s share of the total. Failed is red, skipped is blue, and passed is green. People and AI counts appear as tables. Token usage and estimated AI cost stay unrecorded until a call is recorded. The greeting uses the saved name, or the text before `@` in the signed-in email. Home, Workspaces, Users, Roles, AI providers, and Records sit in a sidebar that can close to icons and open again. The page content uses the full remaining width in both sidebar states. Records holds workflow activity and recent security and audit events. Settings and Sign out sit at the bottom of the sidebar. Settings shows name, email, organisation, role, password, and theme. Only the name and password can be changed. Save settings and Update password stay unavailable until a change is made. Theme uses a toggle. Dark mode is the current theme, and Light mode is also available. Empty required fields show an in-page message. Create, Save, and Add provider stay unavailable until there is something to save. Home lists the organisation, workspaces, and projects. Workspace and date filters apply to requests and agent runs. Apply filters stays unavailable until a filter field is selected. Token usage and estimated AI cost stay unrecorded until a provider is configured. Slack commands are unchanged.
 
 Communication tools, engineering tools, AI providers, and MCP servers are separate integration categories. Later connections share this organisation and permission layer.
+
+Milestone 2 adds `/admin/users`, `/admin/roles`, and `/admin/workspaces`. The Workspaces page can edit, enable, disable, and remove a workspace or project. The Default workspace stays enabled and cannot be removed. The Users page title is User and team management. Teams have Active Team and Deleted Team lists. Removing a team moves it to Deleted Team. Only Owner and Super Admin can remove or enable a team. Removing an active user moves them to Deactive users, where they can be enabled again. A user can belong to more than one team. A revoked invitation can be resent. Invitations create an accept link that expires in 1 hour. The invited person sets a password of at least 10 characters, with 1 capital letter and 1 special character. If `FORGE_SMTP_HOST` is set, FORGE emails that link. Otherwise the administrator shares it. The roles are Owner, Super Admin, Admin, Developer, and Viewer. Engineering Lead is assigned as Admin. QA Engineer is assigned as Developer. The dashboard can be opened by Super Admin, Owner, Admin, and Developer. Owner can change every role, including Super Admin. Super Admin can change Admin, Developer, and Viewer, and cannot change Owner or Super Admin. Developer, Admin, Owner, and Super Admin can add users. Developer can invite Developer or Viewer. Admin can invite Admin, Developer, or Viewer. Owner can assign any role. Super Admin can assign any role except Owner. AI providers, AI usage, integrations, and administration are available only to Owner and Super Admin. Production permissions are available to Owner, Super Admin, and Admin. Slack requester checks are unchanged.
+
+The Workspace Dashboard is a separate signed-in portal at `PUBLIC_URL/workspace`. It uses the same users, passwords, roles, and session as the Admin Control Centre. The first sidebar page is Dashboard. It answers which projects are progressing, which requests are blocked, which agents need intervention, what is waiting for human approval, and what has been delivered. It also shows request totals, completed, in progress, failed, and awaiting approval from stored statuses. Each KPI card includes a sparkline from stored dates, and Key KPI shows requests created, finished, and failed over time plus the current request status mix. Each KPI opens the matching records. Failed opens failed requests. Live task shows queued or running work as a slide. The work pipeline is on Agent orchestration and counts stored records for each stage, with completed, blocked, and progress from those stored statuses. A stage count is not a unique request count. A request stays open while any job is queued or running. Project health is on the Projects page and shows progress only when requests are linked to the project. The full approval list stays on Reviews & Approvals. Request status, job status, QA result, and delivery status stay separate. Priority and assigned agent are not stored. Agent cards count stored work for each route because a separate agent-run table is not stored. Agent orchestration shows the work pipeline, agent work pipeline, current stored task, activity, and an output panel for each agent status. Default agent names are Mercury, Venus, Earth, Mars, Jupiter, and Saturn. Workspace Settings can save a custom name, or clear it to restore the planet. Specifications & PRDs shows a Jira ID column. A Jira ID can be linked on that page for tracking. Existing specifications stay unlinked until a Jira ID is saved. Each specification shows the start date, completed date, and how many PRD versions were issued. Open a specification to see the revision tree, who asked for a change, and who finally approved it. If the author and the approver are different, that is shown. A completed date or approver that was not stored stays not recorded. Jobs & Tasks shows the linked specification, PRD, Jira issue, and merge request from the stored records. Quality Center holds QA jobs, bugs, and support cases. Each of those lists shows the linked specification, PRD, Jira issue, and merge request from the stored records. Bugs also show the bug Jira ID and whether the bug was approved or rejected. The reviewer stays not recorded when it was not stored. Specifications, jobs, Quality Center, reviews, and reports show 15 rows per page, with page numbers and previous, next, and last arrows. Workspace Members is not on the workspace sidebar. Project filters count only work linked to that project. Overdue work is not stored, so project health shows overdue as not recorded. Slack commands are unchanged.
+
+Milestone 3 adds `/admin/providers`. A model route can use one provider or many, chosen from a multi-select dropdown of enabled providers. After a provider is selected, the model list shows that provider’s models. A route can use one model or many. Save stays unavailable until the providers or models on that route change. BYOLLM usage lists every added provider as a one-line progress graph. Higher use is shown in a stronger colour, and hovering a line shows which module used that provider the most. Disabling a provider removes it from that list and from any saved routes. Each provider has an Enable and Disable toggle. Enabling or disabling a provider asks for confirmation in an in-page dialog. A disabled provider keeps Validate and Make default unavailable until it is enabled again. Confirmations and notices on the admin pages use an in-page dialog. Set `FORGE_CREDENTIAL_KEY` before saving a customer API key. Keys are encrypted at rest, shown only as a fingerprint, and never returned by the API. Dummy keys stay on this machine. A configured customer provider is BYOLLM: FORGE does not fall back to its own key. Estimated cost is not a bill.
 
 ## Keep the bot listening
 

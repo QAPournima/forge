@@ -34,6 +34,8 @@ def apply_migrations(conn: sqlite3.Connection) -> None:
             (version, _now()),
         )
     _ensure_default_tenant(conn)
+    from ondemand.access import seed_access
+    seed_access(conn)
     conn.commit()
 
 
@@ -152,6 +154,262 @@ MIGRATIONS: list[tuple[int, str]] = [
             name TEXT NOT NULL,
             created_at TEXT NOT NULL,
             UNIQUE (workspace_id, slug)
+        );
+        """,
+    ),
+    (
+        2,
+        """
+        CREATE TABLE IF NOT EXISTS permissions (
+            permission_key TEXT PRIMARY KEY,
+            label TEXT NOT NULL,
+            sensitive INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS roles (
+            id INTEGER PRIMARY KEY,
+            organisation_id INTEGER NOT NULL,
+            role_key TEXT NOT NULL,
+            name TEXT NOT NULL,
+            UNIQUE (organisation_id, role_key)
+        );
+        CREATE TABLE IF NOT EXISTS role_permissions (
+            role_id INTEGER NOT NULL,
+            permission_key TEXT NOT NULL,
+            PRIMARY KEY (role_id, permission_key)
+        );
+        CREATE TABLE IF NOT EXISTS invitations (
+            id INTEGER PRIMARY KEY,
+            organisation_id INTEGER NOT NULL,
+            workspace_id INTEGER,
+            email TEXT NOT NULL,
+            role_key TEXT NOT NULL,
+            token_hash TEXT UNIQUE NOT NULL,
+            status TEXT NOT NULL,
+            invited_by INTEGER,
+            expires_at TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS teams (
+            id INTEGER PRIMARY KEY,
+            organisation_id INTEGER NOT NULL,
+            workspace_id INTEGER,
+            name TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS team_members (
+            team_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            PRIMARY KEY (team_id, user_id)
+        );
+        CREATE TABLE IF NOT EXISTS project_access (
+            project_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            access_key TEXT NOT NULL,
+            PRIMARY KEY (project_id, user_id)
+        );
+        """,
+    ),
+    (
+        3,
+        """
+        CREATE TABLE IF NOT EXISTS credentials (
+            id INTEGER PRIMARY KEY,
+            organisation_id INTEGER NOT NULL,
+            ciphertext TEXT NOT NULL,
+            fingerprint TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS ai_providers (
+            id INTEGER PRIMARY KEY,
+            organisation_id INTEGER NOT NULL,
+            user_id INTEGER,
+            kind TEXT NOT NULL,
+            name TEXT NOT NULL,
+            base_url TEXT,
+            credential_id INTEGER,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            billing_source TEXT NOT NULL DEFAULT 'byollm',
+            default_model TEXT,
+            is_default INTEGER NOT NULL DEFAULT 0,
+            fallback_provider_id INTEGER,
+            last_validated_at TEXT,
+            last_error TEXT,
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS ai_models (
+            id INTEGER PRIMARY KEY,
+            provider_id INTEGER NOT NULL,
+            model_id TEXT NOT NULL,
+            label TEXT,
+            UNIQUE (provider_id, model_id)
+        );
+        CREATE TABLE IF NOT EXISTS model_routes (
+            id INTEGER PRIMARY KEY,
+            organisation_id INTEGER NOT NULL,
+            agent_key TEXT NOT NULL,
+            provider_id INTEGER,
+            model_id TEXT,
+            fallback_provider_id INTEGER,
+            UNIQUE (organisation_id, agent_key)
+        );
+        CREATE TABLE IF NOT EXISTS usage_events (
+            id INTEGER PRIMARY KEY,
+            organisation_id INTEGER NOT NULL,
+            user_id INTEGER,
+            provider_id INTEGER,
+            model_id TEXT,
+            input_tokens INTEGER,
+            output_tokens INTEGER,
+            estimated_cost REAL,
+            billing_source TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        """,
+    ),
+    (
+        4,
+        """
+        ALTER TABLE invitations ADD COLUMN team_id INTEGER;
+        """,
+    ),
+    (
+        5,
+        """
+        ALTER TABLE teams ADD COLUMN status TEXT NOT NULL DEFAULT 'active';
+        """,
+    ),
+    (
+        6,
+        """
+        CREATE TABLE IF NOT EXISTS invitation_teams (
+            invitation_id INTEGER NOT NULL,
+            team_id INTEGER NOT NULL,
+            PRIMARY KEY (invitation_id, team_id)
+        );
+        INSERT OR IGNORE INTO invitation_teams (invitation_id, team_id)
+        SELECT id, team_id FROM invitations WHERE team_id IS NOT NULL;
+        """,
+    ),
+    (
+        7,
+        """
+        CREATE TABLE IF NOT EXISTS model_route_providers (
+            organisation_id INTEGER NOT NULL,
+            agent_key TEXT NOT NULL,
+            provider_id INTEGER NOT NULL,
+            position INTEGER NOT NULL,
+            PRIMARY KEY (organisation_id, agent_key, provider_id)
+        );
+        INSERT OR IGNORE INTO model_route_providers (organisation_id, agent_key, provider_id, position)
+        SELECT organisation_id, agent_key, provider_id, 0
+        FROM model_routes WHERE provider_id IS NOT NULL;
+        INSERT OR IGNORE INTO model_route_providers (organisation_id, agent_key, provider_id, position)
+        SELECT organisation_id, agent_key, fallback_provider_id, 1
+        FROM model_routes WHERE fallback_provider_id IS NOT NULL;
+        """,
+    ),
+    (
+        8,
+        """
+        CREATE TABLE IF NOT EXISTS model_route_models (
+            organisation_id INTEGER NOT NULL,
+            agent_key TEXT NOT NULL,
+            model_id TEXT NOT NULL,
+            provider_id INTEGER,
+            position INTEGER NOT NULL,
+            PRIMARY KEY (organisation_id, agent_key, model_id)
+        );
+        INSERT OR IGNORE INTO model_route_models (organisation_id, agent_key, model_id, provider_id, position)
+        SELECT organisation_id, agent_key, model_id, provider_id, 0
+        FROM model_routes WHERE model_id IS NOT NULL AND model_id != '';
+        """,
+    ),
+    (
+        9,
+        """
+        ALTER TABLE usage_events ADD COLUMN agent_key TEXT;
+        """,
+    ),
+    (
+        10,
+        """
+        ALTER TABLE projects ADD COLUMN status TEXT NOT NULL DEFAULT 'active';
+        """,
+    ),
+    (
+        11,
+        """
+        ALTER TABLE users ADD COLUMN name TEXT;
+        """,
+    ),
+    (
+        12,
+        """
+        ALTER TABLE requests ADD COLUMN project_id INTEGER;
+        ALTER TABLE jobs ADD COLUMN project_id INTEGER;
+        ALTER TABLE specifications ADD COLUMN project_id INTEGER;
+        ALTER TABLE developments ADD COLUMN project_id INTEGER;
+        ALTER TABLE support_cases ADD COLUMN project_id INTEGER;
+        ALTER TABLE bugs ADD COLUMN project_id INTEGER;
+        ALTER TABLE plans ADD COLUMN project_id INTEGER;
+        """,
+    ),
+    (
+        13,
+        """
+        CREATE TABLE IF NOT EXISTS agent_names (
+            organisation_id INTEGER NOT NULL,
+            agent_key TEXT NOT NULL,
+            display_name TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (organisation_id, agent_key)
+        );
+        """,
+    ),
+    (
+        14,
+        """
+        ALTER TABLE specifications ADD COLUMN jira_id TEXT;
+        """,
+    ),
+    (
+        15,
+        """
+        ALTER TABLE specifications ADD COLUMN finished_at TEXT;
+        ALTER TABLE specifications ADD COLUMN approver TEXT;
+        ALTER TABLE specifications ADD COLUMN approved_at TEXT;
+        CREATE TABLE IF NOT EXISTS specification_revisions (
+            id INTEGER PRIMARY KEY,
+            specification_id INTEGER NOT NULL,
+            version INTEGER NOT NULL,
+            status TEXT,
+            requested_by TEXT,
+            change_note TEXT,
+            approved_by TEXT,
+            created_at TEXT NOT NULL,
+            UNIQUE(specification_id, version)
+        );
+        """,
+    ),
+    (
+        16,
+        """
+        ALTER TABLE bugs ADD COLUMN reviewed_by TEXT;
+        ALTER TABLE bugs ADD COLUMN reviewed_at TEXT;
+        ALTER TABLE bugs ADD COLUMN review_decision TEXT;
+        """,
+    ),
+    (
+        17,
+        """
+        CREATE TABLE IF NOT EXISTS ide_messages (
+            id INTEGER PRIMARY KEY,
+            channel TEXT NOT NULL,
+            ts TEXT NOT NULL,
+            thread_ts TEXT,
+            user_id TEXT,
+            text TEXT NOT NULL,
+            created_at TEXT NOT NULL
         );
         """,
     ),

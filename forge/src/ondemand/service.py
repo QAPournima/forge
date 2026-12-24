@@ -150,15 +150,16 @@ class Service:
             return job.report_url
         return self.page_url(request) or job.pipeline_url
 
-    def post_form(self, link_for=None, requester: str | None = None) -> str:
+    def post_form(self, link_for=None, requester: str | None = None, channel: str | None = None) -> str:
         """link_for(ts) builds a start link; the link needs the form's own ts, so it is added after posting."""
-        ts = self.slack.post_message(self.channel, "Please configure your test execution.",
+        channel = channel or self.channel
+        ts = self.slack.post_message(channel, "Please configure your test execution.",
                                      build_form(requester=requester))
         if requester:
-            self.store.add_form(self.channel, ts, requester)
+            self.store.add_form(channel, ts, requester)
         if link_for:
             self.slack.update_message(
-                self.channel, ts, "Please configure your test execution.",
+                channel, ts, "Please configure your test execution.",
                 build_form(link_for(ts), requester=requester),
             )
         return ts
@@ -265,7 +266,7 @@ class Service:
     def run_from_form(self, user_id: str, channel: str, message_ts: str, selection: dict,
                       force: bool = False, links=None) -> RunResult:
         """links(message_ts, request) gives the signed Live progress / Notify me / Run anyway urls."""
-        if channel != self.channel:
+        if channel not in {self.channel, "IDE"}:
             return RunResult(error=f"Run this in #{REVIEW_CHANNEL_NAME}.")
         existing = self.store.by_form(channel, message_ts)
         if existing:
@@ -496,6 +497,7 @@ class Service:
         summary = f"Found a likely product bug on {request.public_id}"
         url = bugfix.save_dummy_bug(key, summary, f"Filed from {request.public_id}. {request.plan_ticket or ''}".strip())
         self.store.set_bug(bug["id"], "filed", key)
+        self._mark_bug_review(bug["id"], user_id, "approved")
         self.slack.reply(request.slack_channel, request.reply_ts, f"Filed <{url}|{key}>: {summary}.")
         if response_url:
             try:
@@ -513,6 +515,7 @@ class Service:
         if error:
             return error
         self.store.set_bug(bug["id"], "declined")
+        self._mark_bug_review(bug["id"], user_id, "rejected")
         if keep_key and bug.get("bug_key"):
             text = f"No. Only the bug key is kept: {bug['bug_key']}."
         else:
@@ -553,6 +556,7 @@ class Service:
             return None
         if decision == "skip":
             self.store.set_bug(bug["id"], "skipped")
+            self._mark_bug_review(bug["id"], user_id, "rejected")
             self.slack.reply(request.slack_channel, request.reply_ts,
                              "Skipped. Left with you. No further step will run.")
             return None
@@ -651,6 +655,7 @@ class Service:
         if error:
             return error
         self.store.set_bug(bug["id"], "validated")
+        self._mark_bug_review(bug["id"], user_id, "approved")
         return None
 
     def decline_fix_validation(self, user_id: str, public_id: str) -> str | None:
@@ -661,6 +666,7 @@ class Service:
             return f"{public_id} is not waiting to validate the fix."
         self._clear_review(request, bug)
         self.store.set_bug(bug["id"], "drafted")
+        self._mark_bug_review(bug["id"], user_id, "rejected")
         self.slack.reply(request.slack_channel, request.reply_ts,
                          "No validation run. The draft stays for review.")
         return None
@@ -729,7 +735,7 @@ class Service:
             page = update_confluence_page(page_id, body, state_dir=state)
         else:
             page = create_confluence_page(title, body, qh_id, state_dir=state)
-        self._remember_prd(row, page, approved)
+        self._remember_prd(row, page, approved, approved_by="auto" if approved else "")
         return page
 
     def _approve_prd(self, row: dict, approver: str) -> None:
@@ -743,7 +749,10 @@ class Service:
             latest = None
         if latest is None:
             latest = self._publish_prd(row, approved=False)
+        approved_at = datetime.now(timezone.utc).isoformat()
         body = re.sub(r"(\*\*Status\*\* \| `)[^`]+(`)", r"\1APPROVED\2", latest["body"], count=1)
+        body = re.sub(r"(\*\*Approved By\*\* \| )[^|\n]+", rf"\1{approver} ", body, count=1)
+        body = re.sub(r"(\*\*Approval Timestamp\*\* \| )[^|\n]+", rf"\1{approved_at} ", body, count=1)
         revised = update_confluence_page(latest["page_id"], body, state_dir=state)
         self.store.update_specification(
             row["id"],
@@ -751,8 +760,19 @@ class Service:
             confluence_version=str(revised["version"]),
             prd_status="APPROVED",
             ai_spec=json.dumps(latest.get("ai_spec") or {}),
+            approver=approver,
+            approved_at=approved_at,
+        )
+        self.store.save_specification_revision(
+            row["id"],
+            int(revised["version"]),
+            status="APPROVED",
+            approved_by=approver,
+            created_at=approved_at,
         )
         row["prd_status"] = "APPROVED"
+        row["approver"] = approver
+        row["approved_at"] = approved_at
         row["ai_spec"] = json.dumps(latest.get("ai_spec") or {})
         self._remember_slice(row, latest.get("ai_spec") or {})
         self.slack.reply(
@@ -761,7 +781,7 @@ class Service:
             f"{len(revised.get('versions') or []) or revised['version']} versions of this PRD.",
         )
 
-    def _revise_prd(self, row: dict, note: str) -> dict:
+    def _revise_prd(self, row: dict, note: str, requested_by: str = "") -> dict:
         """A change writes the next version of the page that already exists."""
         from ondemand.prd_doc import apply_revision
         from ondemand.providers import get_confluence_page, update_confluence_page
@@ -777,20 +797,45 @@ class Service:
         revised = update_confluence_page(
             latest["page_id"], apply_revision(latest["body"], note), state_dir=state,
         )
-        self._remember_prd(row, revised, approved=False)
+        self._remember_prd(row, revised, approved=False, requested_by=requested_by, change_note=note)
         return revised
 
-    def _remember_prd(self, row: dict, page: dict, approved: bool) -> None:
-        self.store.update_specification(
+    def _remember_prd(
+        self,
+        row: dict,
+        page: dict,
+        approved: bool,
+        *,
+        requested_by: str = "",
+        change_note: str = "",
+        approved_by: str = "",
+    ) -> None:
+        stamp = datetime.now(timezone.utc).isoformat()
+        fields = {
+            "confluence_page_id": page["page_id"],
+            "confluence_version": str(page["version"]),
+            "prd_status": "APPROVED" if approved else "DRAFT",
+            "ai_spec": json.dumps(page.get("ai_spec") or {}),
+        }
+        if approved and approved_by:
+            fields["approver"] = approved_by
+            fields["approved_at"] = stamp
+        self.store.update_specification(row["id"], **fields)
+        self.store.save_specification_revision(
             row["id"],
-            confluence_page_id=page["page_id"],
-            confluence_version=str(page["version"]),
-            prd_status="APPROVED" if approved else "DRAFT",
-            ai_spec=json.dumps(page.get("ai_spec") or {}),
+            int(page.get("version") or 1),
+            status="APPROVED" if approved else "DRAFT",
+            requested_by=requested_by or row.get("requester") or "",
+            change_note=change_note,
+            approved_by=approved_by,
+            created_at=stamp,
         )
         row["confluence_page_id"] = page["page_id"]
         row["prd_status"] = "APPROVED" if approved else "DRAFT"
         row["ai_spec"] = json.dumps(page.get("ai_spec") or {})
+        if approved and approved_by:
+            row["approver"] = approved_by
+            row["approved_at"] = stamp
         if page.get("url", "").startswith("file:") and self.public_url:
             page["url"] = f"{self.public_url}/prd/{page['page_id']}"
 
@@ -1113,6 +1158,15 @@ class Service:
             request.application or "auto", ["web"], auto="retest",
         )
         self.store.set_bug(bug["id"], "validated")
+        self._mark_bug_review(bug["id"], "auto", "approved")
+
+    def _mark_bug_review(self, bug_id: int, user_id: str, decision: str) -> None:
+        self.store.update_bug(
+            bug_id,
+            reviewed_by=user_id,
+            reviewed_at=datetime.now(timezone.utc).isoformat(),
+            review_decision=decision,
+        )
 
     def _lesson_lines(self, application: str | None) -> list[str]:
         root = getattr(self.runner, "saved_dir", None)
@@ -1168,7 +1222,7 @@ class Service:
             self._ask_spec(row, "prd")
             return None
         if decision == "change" and status == "prd" and note.strip():
-            page = self._revise_prd(row, note)
+            page = self._revise_prd(row, note, requested_by=user_id)
             self.slack.reply(
                 row["slack_channel"], row["thread_ts"],
                 self._version_note(page) + specify.prd_post(
@@ -1342,7 +1396,9 @@ class Service:
                 continue
             if self.store.thread_has_active_request(row.get("thread_ts") or ""):
                 continue
-            self.store.update_specification(row["id"], status="finished")
+            self.store.update_specification(
+                row["id"], status="finished", finished_at=datetime.now(timezone.utc).isoformat(),
+            )
         self._fill_agent_slot()
 
     def _release_spec_agent(self, request) -> None:
@@ -1354,7 +1410,9 @@ class Service:
         spec = self.store.specification_by_thread(request.thread_ts or "")
         if spec is None or spec["status"] not in ("testing", "auto"):
             return
-        self.store.update_specification(spec["id"], status="finished")
+        self.store.update_specification(
+            spec["id"], status="finished", finished_at=datetime.now(timezone.utc).isoformat(),
+        )
         self._fill_agent_slot()
 
     def develop_review(self, user_id: str, dev_id: str, decision: str, note: str = "") -> str | None:

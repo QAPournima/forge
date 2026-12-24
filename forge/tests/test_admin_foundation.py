@@ -23,7 +23,9 @@ def test_migration_creates_default_organisation_and_workspace(tmp_path):
     versions = [row["version"] for row in store.conn.execute("SELECT version FROM schema_migrations")]
     assert org["slug"] == "default"
     assert workspace["slug"] == "default"
-    assert versions == [1]
+    assert versions == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+    request_columns = {row["name"] for row in store.conn.execute("PRAGMA table_info(requests)")}
+    assert "project_id" in request_columns
     columns = {row["name"] for row in store.conn.execute("PRAGMA table_info(requests)")}
     assert "organisation_id" in columns
 
@@ -69,9 +71,79 @@ def test_sign_in_overview_counts_real_requests_and_hides_password(tmp_path):
     assert body["active_ai_providers"] == 0
     assert body["token_usage"] is None
     assert body["estimated_cost"] is None
-    assert "not recorded" in body["token_usage_note"].lower()
+    assert "recorded" in body["token_usage_note"].lower()
+    assert body["teams"] == 0
+    assert body["pending_invitations"] == 0
+    assert body["jobs"] == 0
+    assert body["specifications"] == 0
+    assert body["developments"] == 0
+    assert body["support_cases"] == 0
+    assert body["workflow_activity"][0]["team"] == "shop"
+    assert body["workflow_activity"][0]["application"] == "web"
+    assert body["request_statuses"][0]["status"] == "passed"
     page = client.get("/admin")
-    assert "Overview" in page.text
+    assert "Home" in page.text
+    assert "<h1>Home</h1>" in page.text
+    assert "People" in page.text
+    assert "Work" in page.text
+    assert "Request status" in page.text
+    assert 'id="kpis"' in page.text
+    assert "statusColor" in page.text
+    assert "#f87171" in page.text
+    assert "#3b82f6" in page.text
+    assert "#22c55e" in page.text
+    records = client.get("/admin/records")
+    assert "skipped" in records.text
+    assert "Ready when you are admin" in page.text
+    assert "Signed in as" not in page.text
+    assert 'id="sidebar"' in page.text
+    assert 'id="sidebar-toggle"' in page.text
+    assert "Close sidebar" in page.text
+    assert 'id="page-modal"' in page.text
+    assert 'id="graphs"' in page.text
+    assert "body.with-sidebar main { width:auto; max-width:none;" in page.text
+    assert "Apply filters" in page.text
+    assert 'disabled>Apply filters' in page.text
+    assert "Workflow activity" not in page.text
+    assert "Recent security and audit events" not in page.text
+    assert 'href="/admin/records"' in page.text
+    assert 'href="/admin/settings"' in page.text
+    assert 'id="logout"' in page.text
+    records = client.get("/admin/records")
+    assert records.status_code == 200
+    assert "Workflow activity" in records.text
+    assert "Recent security and audit events" in records.text
+    assert 'disabled>Apply filters' in records.text
+    settings = client.get("/admin/settings")
+    assert settings.status_code == 200
+    assert "Dark mode" in settings.text
+    assert "Light mode" in settings.text
+    assert 'id="theme-toggle"' in settings.text
+    assert 'id="save-settings" disabled' in settings.text
+    assert 'id="update-password" disabled' in settings.text
+    assert "field-error" in settings.text
+    workspaces = client.get("/admin/workspaces")
+    assert "novalidate" in workspaces.text
+    assert "Enter a project name." in workspaces.text or "field-error" in workspaces.text
+    profile = client.get("/api/admin/settings")
+    assert profile.status_code == 200
+    assert profile.json()["email"] == "admin@example.com"
+    renamed = client.put("/api/admin/settings", json={"name": "Admin User"})
+    assert renamed.status_code == 200
+    blocked_email = client.put("/api/admin/settings", json={"name": "Admin User", "email": "other@example.com"})
+    assert blocked_email.status_code == 400
+    weak = client.post(
+        "/api/admin/settings/password",
+        json={"current_password": "correct-horse", "new_password": "short"},
+    )
+    assert weak.status_code == 400
+    changed = client.post(
+        "/api/admin/settings/password",
+        json={"current_password": "correct-horse", "new_password": "Correct-horse-2!"},
+    )
+    assert changed.status_code == 200
+    signed_out = TestClient(client.app).get("/admin")
+    assert 'id="sidebar"' not in signed_out.text
     assert "correct-horse" not in page.text
     stored = store.conn.execute("SELECT password_hash FROM users").fetchone()["password_hash"]
     assert "correct-horse" not in stored

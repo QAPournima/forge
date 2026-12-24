@@ -1,0 +1,38 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "FORGE: Open session",
+      "type": "shell",
+      "command": "${workspaceFolder}/bin/forge",
+      "windows": {
+        "command": "${workspaceFolder}\\bin\\forge.cmd"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
+    },
+    {
+      "label": "FORGE: qualityhub specify",
+      "type": "shell",
+      "command": "${workspaceFolder}/bin/qualityhub",
+      "windows": {
+        "command": "${workspaceFolder}\\bin\\qualityhub.cmd"
+      },
+      "args": ["specify", "SPEC-12"],
+      "problemMatcher": []
+    },
+    {
+      "label": "FORGE: qualityhub status",
+      "type": "shell",
+      "command": "${workspaceFolder}/bin/qualityhub",
+      "windows": {
+        "command": "${workspaceFolder}\\bin\\qualityhub.cmd"
+      },
+      "args": ["status"],
+      "problemMatcher": []
+    }
+  ]
+}
