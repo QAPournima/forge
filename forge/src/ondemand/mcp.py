@@ -9,6 +9,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 PROTOCOL = "2024-11-05"
+_STDIO_FRAMING = "jsonl"
 TOOLS = [
     {
         "name": "forge_command",
@@ -88,6 +89,7 @@ def _post(text: str, auto: bool) -> dict:
         "text": text,
         "user": os.environ.get("FORGE_IDE_USER", "ide-user"),
         "auto": auto,
+        "source": "ide",
     }).encode()
     headers = {"Content-Type": "application/json"}
     token = os.environ.get("FORGE_IDE_TOKEN", "").strip()
@@ -109,10 +111,13 @@ def _ok(ident, result: dict) -> dict:
 
 
 def _read_message() -> dict | None:
+    """Read one newline JSON message, or a Content-Length framed message."""
+    global _STDIO_FRAMING
     header = sys.stdin.buffer.readline()
     if not header:
         return None
     if header.lower().startswith(b"content-length:"):
+        _STDIO_FRAMING = "content-length"
         length = int(header.split(b":", 1)[1].strip() or 0)
         while True:
             line = sys.stdin.buffer.readline()
@@ -123,12 +128,16 @@ def _read_message() -> dict | None:
     line = header.decode().strip()
     if not line:
         return _read_message()
+    _STDIO_FRAMING = "jsonl"
     return json.loads(line)
 
 
 def _write_message(message: dict) -> None:
     raw = json.dumps(message).encode()
-    sys.stdout.buffer.write(f"Content-Length: {len(raw)}\r\n\r\n".encode() + raw)
+    if _STDIO_FRAMING == "content-length":
+        sys.stdout.buffer.write(f"Content-Length: {len(raw)}\r\n\r\n".encode() + raw)
+    else:
+        sys.stdout.buffer.write(raw + b"\n")
     sys.stdout.buffer.flush()
 
 

@@ -78,6 +78,23 @@ def _ensure_default_tenant(conn: sqlite3.Connection) -> None:
                 WHERE organisation_id IS NULL OR workspace_id IS NULL""",
             (org_id, org_id, DEFAULT_WORKSPACE_SLUG),
         )
+        workspace = conn.execute(
+            "SELECT id FROM workspaces WHERE organisation_id = ? AND slug = ?",
+            (org_id, DEFAULT_WORKSPACE_SLUG),
+        ).fetchone()
+        if workspace is not None:
+            conn.execute(f"DROP TRIGGER IF EXISTS {table}_default_tenant")
+            conn.execute(
+                f"""CREATE TRIGGER {table}_default_tenant
+                    AFTER INSERT ON {table}
+                    WHEN NEW.organisation_id IS NULL OR NEW.workspace_id IS NULL
+                    BEGIN
+                      UPDATE {table}
+                      SET organisation_id = COALESCE(NEW.organisation_id, {int(org_id)}),
+                          workspace_id = COALESCE(NEW.workspace_id, {int(workspace[0])})
+                      WHERE rowid = NEW.rowid;
+                    END"""
+            )
 
 
 MIGRATIONS: list[tuple[int, str]] = [

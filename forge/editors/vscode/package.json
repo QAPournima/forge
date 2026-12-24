@@ -2,10 +2,10 @@
   "name": "forge-ide",
   "displayName": "FORGE",
   "description": "Open the FORGE session from Cursor or VS Code.",
-  "version": "0.1.3",
+  "version": "0.1.23",
   "publisher": "forge",
   "engines": {
-    "vscode": "^1.85.0"
+    "vscode": "^1.106.0"
   },
   "categories": [
     "Other"
@@ -33,13 +33,6 @@
           "title": "FORGE",
           "icon": "media/forge.svg"
         }
-      ],
-      "secondarySidebar": [
-        {
-          "id": "forge-sidebar-secondary",
-          "title": "FORGE",
-          "icon": "media/forge.svg"
-        }
       ]
     },
     "views": {
@@ -47,13 +40,6 @@
         {
           "type": "webview",
           "id": "forge.sidebar",
-          "name": "AI-DLC"
-        }
-      ],
-      "forge-sidebar-secondary": [
-        {
-          "type": "webview",
-          "id": "forge.sidebarSecondary",
           "name": "AI-DLC"
         }
       ]

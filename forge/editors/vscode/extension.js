@@ -5,11 +5,16 @@ const path = require("path");
 
 let terminal = null;
 let panel = null;
-let sidebarTerminal = null;
-let sidebarWrite = null;
 const panels = [];
+let terminalSidebarOpen = false;
+let lastSidebarReveal = 0;
+let revealingSidebar = false;
+let terminalFocusReturned = false;
+let extensionContext = null;
+const RIGHT_SIDEBAR = "workbench.views.service.auxiliarybar.f0e6e000-0000-4000-8000-000000000021";
 
 function activate(context) {
+  extensionContext = context;
   const item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 1000);
   item.text = "$(tools) FORGE";
   item.tooltip = "Open FORGE";
@@ -17,32 +22,31 @@ function activate(context) {
   item.show();
   context.subscriptions.push(item);
   context.subscriptions.push(vscode.commands.registerCommand("forge.open", openForge));
+  closeStuckSidebarTerminals();
+  closeStatusTabs();
   context.subscriptions.push(vscode.window.onDidCloseTerminal((closed) => {
     if (closed === terminal) {
       terminal = null;
     }
-    if (closed === sidebarTerminal) {
-      sidebarTerminal = null;
-    }
-  }));
-  context.subscriptions.push(vscode.window.onDidOpenTerminal((opened) => {
-    if (isForgeSessionTerminal(opened)) {
-      terminal = opened;
-      ensureSidebarTerminal(opened);
-    }
   }));
   const sidebar = new ForgeSidebar();
   context.subscriptions.push(vscode.window.registerWebviewViewProvider("forge.sidebar", sidebar));
-  context.subscriptions.push(vscode.window.registerWebviewViewProvider("forge.sidebarSecondary", sidebar));
+  setSessionContext(false);
+  const startupRoot = findForgeRoot();
+  if (!startupRoot || !terminalSessionOpen(startupRoot)) {
+    hideAidlcSidebar();
+  }
   const timer = setInterval(() => {
     sidebar.refresh();
-    refreshPanel();
-    renderSidebarTerminal();
-    const session = findForgeSessionTerminal();
-    if (session) {
-      terminal = session;
-      ensureSidebarTerminal(session);
+    const root = findForgeRoot();
+    if (root) {
+      refreshSidebar(root).then(() => refreshPanel());
+      revealTerminalSidebar(root);
+    } else {
+      refreshPanel();
     }
+    closeStuckSidebarTerminals();
+    closeStatusTabs();
   }, 1000);
   context.subscriptions.push({ dispose: () => clearInterval(timer) });
 }
@@ -51,6 +55,7 @@ function deactivate() {}
 
 class ForgeSidebar {
   resolveWebviewView(view) {
+    view.webview.options = { enableScripts: true };
     panels.push(view);
     view.onDidDispose(() => {
       const index = panels.indexOf(view);
@@ -63,10 +68,20 @@ class ForgeSidebar {
 
   refresh() {
     const lines = sidebarLines();
+    const body = sidebarBody(lines);
+    const html = sidebarHtml(body);
     for (const view of panels) {
-      view.webview.html = sidebarHtml(lines);
+      if (!view._forgeReady) {
+        view.webview.html = html;
+        view._forgeReady = true;
+        view._forgeBody = body;
+        continue;
+      }
+      if (view._forgeBody !== body) {
+        view.webview.postMessage({ type: "lines", html: body });
+        view._forgeBody = body;
+      }
     }
-    renderSidebarTerminal();
   }
 }
 
@@ -84,12 +99,38 @@ function sidebarLines() {
   }
 }
 
-function sidebarHtml(lines) {
-  const body = lines.map((line) => `<div>${escapeHtml(line) || "&nbsp;"}</div>`).join("");
+function sidebarBody(lines) {
+  return lines.map((line) => {
+    const text = escapeHtml(line) || "&nbsp;";
+    let color = "var(--vscode-foreground)";
+    if (line === "Idle" || line === "Owner" || line === "Developer" || line === "Viewer" || line === "Admin" || line === "Super Admin") {
+      color = "#5fd7ff";
+    } else if (line === "AI-DLC" || String(line).startsWith("Current")) {
+      color = "#e8a317";
+    } else if (String(line).startsWith("▶") || String(line).startsWith("▷")) {
+      color = "#ffd75f";
+    } else if (String(line).startsWith("•")) {
+      color = "var(--vscode-descriptionForeground)";
+    }
+    return `<div style="color:${color};white-space:normal;overflow-wrap:anywhere;">${text}</div>`;
+  }).join("");
+}
+
+function sidebarHtml(body) {
   return `<!DOCTYPE html>
 <html>
-<body style="margin:0;padding:12px;background:transparent;color:var(--vscode-foreground);font:12px var(--vscode-editor-font-family), monospace;line-height:1.45;">
-${body}
+<body style="margin:0;padding:12px;min-width:220px;background:var(--vscode-editor-background);color:var(--vscode-foreground);font:13px var(--vscode-editor-font-family), monospace;line-height:1.5;">
+<div style="color:#e8a317;font-size:18px;margin-bottom:8px;">⚒ FORGE</div>
+<div style="color:var(--vscode-descriptionForeground);margin-bottom:12px;">AI-DLC status</div>
+<div id="lines">${body}</div>
+<script>
+  window.addEventListener("message", (event) => {
+    const data = event.data || {};
+    if (data.type !== "lines") return;
+    const lines = document.getElementById("lines");
+    if (lines) lines.innerHTML = data.html || "";
+  });
+</script>
 </body>
 </html>`;
 }
@@ -108,62 +149,187 @@ function openForge() {
     return;
   }
   openPanel(root);
-  openSessionTerminal(root);
-  vscode.commands.executeCommand("workbench.view.extension.forge-sidebar-secondary");
+  closeStuckSidebarTerminals();
+  revealAidlcSidebar();
 }
 
-function openSessionTerminal(root) {
-  const existing = findForgeSessionTerminal();
-  if (existing) {
-    terminal = existing;
-    existing.show();
-    ensureSidebarTerminal(existing);
-    return;
+function stateDatabasePath() {
+  if (!extensionContext || !extensionContext.globalStorageUri) {
+    return "";
   }
-  terminal = vscode.window.createTerminal({ name: "FORGE", cwd: root });
-  terminal.show();
-  const launcher = process.platform === "win32" ? "bin\\forge.cmd" : "bin/forge";
-  terminal.sendText(launcher, true);
-  ensureSidebarTerminal(terminal);
+  return path.join(extensionContext.globalStorageUri.fsPath, "..", "state.vscdb");
 }
 
-function findForgeSessionTerminal() {
-  return vscode.window.terminals.find((item) => isForgeSessionTerminal(item)) || null;
-}
-
-function isForgeSessionTerminal(item) {
-  const name = String(item && item.name || "");
-  return name === "FORGE" || (name.startsWith("FORGE ") && name !== "FORGE AI-DLC");
-}
-
-function ensureSidebarTerminal(parent) {
-  if (sidebarTerminal) {
-    renderSidebarTerminal();
-    return;
+function readViewCustomizations() {
+  const database = stateDatabasePath();
+  if (!database || !fs.existsSync(database)) {
+    return null;
   }
-  sidebarWrite = new vscode.EventEmitter();
-  const pty = {
-    onDidWrite: sidebarWrite.event,
-    open: () => renderSidebarTerminal(),
-    close: () => {
-      sidebarTerminal = null;
-    },
-    handleInput: () => {},
+  try {
+    const raw = require("child_process").execFileSync("sqlite3", [
+      database,
+      "select value from ItemTable where key = 'views.customizations'",
+    ], { encoding: "utf8" }).trim();
+    return raw ? JSON.parse(raw) : { viewContainerLocations: {}, viewLocations: {}, viewContainerBadgeEnablementStates: {} };
+  } catch (error) {
+    return null;
+  }
+}
+
+function writeRightSidebarPlacement() {
+  const database = stateDatabasePath();
+  if (!database || !fs.existsSync(database)) {
+    return false;
+  }
+  const current = readViewCustomizations() || {
+    viewContainerLocations: {},
+    viewLocations: {},
+    viewContainerBadgeEnablementStates: {},
   };
-  sidebarTerminal = vscode.window.createTerminal({
-    name: "FORGE AI-DLC",
-    pty,
-    location: parent ? { parentTerminal: parent } : undefined,
-  });
-  renderSidebarTerminal();
+  current.viewContainerLocations = current.viewContainerLocations || {};
+  current.viewLocations = current.viewLocations || {};
+  current.viewContainerBadgeEnablementStates = current.viewContainerBadgeEnablementStates || {};
+  if (
+    current.viewLocations["forge.sidebar"] === RIGHT_SIDEBAR
+    && current.viewContainerLocations[RIGHT_SIDEBAR] === 2
+  ) {
+    return true;
+  }
+  current.viewContainerLocations[RIGHT_SIDEBAR] = 2;
+  current.viewLocations["forge.sidebar"] = RIGHT_SIDEBAR;
+  const payload = JSON.stringify(current).replace(/'/g, "''");
+  try {
+    require("child_process").execFileSync("sqlite3", [
+      database,
+      "insert or replace into ItemTable(key, value) values ('views.customizations', '" + payload + "')",
+    ]);
+    return true;
+  } catch (error) {
+    return false;
+  }
 }
 
-function renderSidebarTerminal() {
-  if (!sidebarWrite) {
+async function rightSidebarReady() {
+  const commands = await vscode.commands.getCommands(true);
+  return commands.includes(RIGHT_SIDEBAR + ".resetViewContainerLocation");
+}
+
+async function revealAidlcSidebar() {
+  if (revealingSidebar) {
     return;
   }
-  const lines = sidebarLines();
-  sidebarWrite.fire("\x1b[2J\x1b[H" + lines.join("\r\n") + "\r\n");
+  revealingSidebar = true;
+  lastSidebarReveal = Date.now();
+  closeStatusTabs();
+  await setSessionContext(true);
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  const ready = await rightSidebarReady();
+  if (!ready) {
+    writeRightSidebarPlacement();
+    revealingSidebar = false;
+    terminalSidebarOpen = false;
+    return;
+  }
+  try {
+    await vscode.commands.executeCommand("vscode.moveViews", {
+      viewIds: ["forge.sidebar"],
+      destinationId: RIGHT_SIDEBAR,
+    });
+    await vscode.commands.executeCommand("forge.sidebar.focus");
+  } catch (error) {
+    revealingSidebar = false;
+    terminalSidebarOpen = false;
+    return;
+  }
+  for (const view of panels) {
+    if (typeof view.show === "function") {
+      view.show(true);
+    }
+  }
+  await vscode.commands.executeCommand("workbench.view.explorer");
+  terminalSidebarOpen = true;
+  revealingSidebar = false;
+  restoreTerminalFocus();
+}
+
+async function hideAidlcSidebar() {
+  try {
+    await vscode.commands.executeCommand("composer.focusComposer");
+  } catch (error) {
+    return;
+  }
+}
+
+function setSessionContext(open) {
+  return vscode.commands.executeCommand("setContext", "forge.terminalSessionOpen", !!open);
+}
+
+function restoreTerminalFocus() {
+  if (terminalFocusReturned) {
+    return;
+  }
+  const root = findForgeRoot();
+  if (!root || !terminalSessionOpen(root)) {
+    return;
+  }
+  const active = vscode.window.activeTerminal;
+  if (active && active.name !== "FORGE AI-DLC") {
+    active.show(false);
+    terminalFocusReturned = true;
+    return;
+  }
+  const session = vscode.window.terminals.find((item) => item.name !== "FORGE AI-DLC");
+  if (session) {
+    session.show(false);
+    terminalFocusReturned = true;
+  }
+}
+
+function closeStatusTabs() {
+  for (const group of vscode.window.tabGroups.all) {
+    for (const tab of group.tabs) {
+      if (tab.label === "FORGE AI-DLC") {
+        vscode.window.tabGroups.close(tab);
+      }
+    }
+  }
+}
+
+function terminalSessionOpen(root) {
+  const file = path.join(root, ".forge", "terminal.json");
+  if (!fs.existsSync(file)) {
+    return false;
+  }
+  try {
+    return !!JSON.parse(fs.readFileSync(file, "utf8")).open;
+  } catch (error) {
+    return false;
+  }
+}
+
+function revealTerminalSidebar(root) {
+  const open = terminalSessionOpen(root);
+  if (open === terminalSidebarOpen) {
+    return;
+  }
+  terminalSidebarOpen = open;
+  if (open) {
+    revealAidlcSidebar();
+    return;
+  }
+  terminalSidebarOpen = false;
+  terminalFocusReturned = false;
+  setSessionContext(false);
+  hideAidlcSidebar();
+  vscode.commands.executeCommand("workbench.view.explorer");
+}
+
+function closeStuckSidebarTerminals() {
+  for (const item of vscode.window.terminals) {
+    if (item.name === "FORGE AI-DLC") {
+      item.dispose();
+    }
+  }
 }
 
 function openPanel(root) {
@@ -224,6 +390,7 @@ async function submitFromPanel(root, text) {
       user: process.env.FORGE_IDE_USER || "ide-user",
       email: process.env.FORGE_SESSION_EMAIL || process.env.FORGE_ADMIN_EMAIL || "",
       password: process.env.FORGE_SESSION_PASSWORD || process.env.FORGE_ADMIN_PASSWORD || "",
+      source: "ide",
     });
     const reply = [body.text || ""].concat((body.messages || []).map((item) => item.text || "")).filter(Boolean).join("\n");
     appendChat(root, reply || "FORGE did not return a message.", "forge");
@@ -235,17 +402,7 @@ async function submitFromPanel(root, text) {
 }
 
 function sessionCommand(line) {
-  const text = String(line || "").trim();
-  const lowered = text.toLowerCase();
-  if (!text || lowered.startsWith("qualityhub") || lowered.startsWith("change") || lowered.startsWith("/")) {
-    return text.replace(/^\//, "");
-  }
-  const first = lowered.split(/\s+/)[0];
-  const known = new Set([
-    "specify", "validate", "develop", "support", "start", "approve", "yes", "ok",
-    "no", "skip", "cancel", "details", "status", "aidlc", "help", "session",
-  ]);
-  return known.has(first) ? text : `specify ${text}`;
+  return String(line || "").trim().replace(/^\//, "");
 }
 
 function readChat(root) {
@@ -305,6 +462,9 @@ async function refreshSidebar(root) {
       session: "FORGE",
       mode: "attach",
     });
+    if (!data.signed_in || !data.sdlc) {
+      return;
+    }
     const lines = [];
     lines.push(data.status || "Idle");
     lines.push(data.role || "FORGE");
@@ -460,4 +620,4 @@ function findForgeRoot() {
   return "";
 }
 
-module.exports = { activate, deactivate, findForgeRoot, sessionCommand };
+module.exports = { activate, deactivate, findForgeRoot, sessionCommand, terminalSessionOpen };

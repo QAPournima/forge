@@ -1,6 +1,9 @@
 """FORGE launches like Claude or OpenCode and attaches to an open LLM session."""
 
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -8,7 +11,7 @@ from fastapi.testclient import TestClient
 from ondemand.app import create_app
 from ondemand.chat_router import ChatRouter
 from ondemand.forge_cli import main as forge_main
-from ondemand.forge_cli import session_command
+from ondemand.forge_cli import reply_text, session_command
 from ondemand.ide_chat import IdeChat
 from ondemand.llm_session import attach_workflow, detect_session
 from ondemand.mcp import handle_rpc
@@ -75,8 +78,46 @@ def test_mcp_lists_workflow_tools_and_can_read_status(tmp_path, monkeypatch):
         "params": {"name": "forge_command", "arguments": {"text": "specify SPEC-12"}},
     })
     assert started["result"]["isError"] is False
-    assert "SPEC-12" in started["result"]["content"][0]["text"]
+    assert "Specification is ready" in started["result"]["content"][0]["text"]
+    row = store.conn.execute(
+        "SELECT brief FROM specifications WHERE requester = 'ide-mcp'"
+    ).fetchone()
+    assert row["brief"] == "SPEC-12"
     assert slack.posts == []
+
+
+def test_mcp_stdio_replies_with_newline_json_for_cursor():
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(ROOT / "src")
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "ondemand.mcp"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+        cwd=ROOT,
+    )
+    try:
+        request = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": {"name": "cursor", "version": "0"},
+            },
+        }
+        proc.stdin.write((json.dumps(request) + "\n").encode())
+        proc.stdin.flush()
+        line = proc.stdout.readline()
+        reply = json.loads(line.decode())
+        assert not line.lower().startswith(b"content-length:")
+        assert reply["id"] == 1
+        assert reply["result"]["serverInfo"]["name"] == "forge"
+    finally:
+        proc.kill()
+        proc.wait(timeout=5)
 
 
 def test_forge_launchers_exist_for_windows_and_mac():
@@ -88,11 +129,26 @@ def test_forge_launchers_exist_for_windows_and_mac():
     assert "FORGE_PYTHON" in windows
 
 
-def test_typed_requirement_is_used_instead_of_the_command_list():
-    assert session_command("test the 123") == "specify test the 123"
+def test_typed_text_keeps_the_slack_command_rules():
+    assert session_command("test the 123") == "test the 123"
     assert session_command("specify SPEC-12") == "specify SPEC-12"
+    assert session_command("qualityhub specify SPEC-12") == "qualityhub specify SPEC-12"
     assert session_command("status") == "status"
     assert session_command("change: use the saved address") == "change: use the saved address"
+    assert session_command("no side bar yet") == "no side bar yet"
+    assert session_command("start --auto") == "start --auto"
+    reply = reply_text(
+        {
+            "text": "QH-1033 is running.",
+            "messages": [
+                {"text": "Please configure your test execution."},
+                {"text": "QH-1033 was already requested"},
+                {"text": "QH-1033 is running."},
+            ],
+        },
+        [{"text": "Please configure your test execution."}, {"text": "QH-1033 was already requested"}],
+    )
+    assert reply == "QH-1033 is running."
 
 
 def test_print_session_does_not_need_a_typed_command(monkeypatch, capsys):

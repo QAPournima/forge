@@ -53,6 +53,7 @@ def post_command(text: str, user: str = "", auto: bool = False) -> tuple[int, di
         "auto": auto,
         "email": (os.environ.get("FORGE_SESSION_EMAIL") or os.environ.get("FORGE_ADMIN_EMAIL") or "").strip(),
         "password": os.environ.get("FORGE_SESSION_PASSWORD") or os.environ.get("FORGE_ADMIN_PASSWORD") or "",
+        "source": "terminal",
     }).encode()
     headers = {"Content-Type": "application/json"}
     token = os.environ.get("FORGE_IDE_TOKEN", "").strip()
@@ -70,6 +71,21 @@ def post_command(text: str, user: str = "", auto: bool = False) -> tuple[int, di
         print("FORGE is not running. Start it with: python -m ondemand.cli serve")
         return 1, None
     return (0 if body.get("ok") else 1), body
+
+
+def post_progress(after_id: int = 0) -> dict | None:
+    base = os.environ.get("PUBLIC_URL", "http://127.0.0.1:8010").rstrip("/")
+    payload = json.dumps({"after_id": after_id}).encode()
+    headers = {"Content-Type": "application/json"}
+    token = os.environ.get("FORGE_IDE_TOKEN", "").strip()
+    if token:
+        headers["X-Forge-Ide-Token"] = token
+    request = Request(f"{base}/api/ide/progress", data=payload, method="POST", headers=headers)
+    try:
+        with urlopen(request, timeout=10) as response:
+            return json.loads(response.read().decode())
+    except (HTTPError, URLError, TimeoutError, json.JSONDecodeError):
+        return None
 
 
 if __name__ == "__main__":

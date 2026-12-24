@@ -1,4 +1,4 @@
-from ondemand.progress import area_of, area_progress, in_area_order, readable
+from ondemand.progress import area_of, area_progress, current_step, in_area_order, readable
 
 FILES = in_area_order([
     "tests/test_send_sms_live.py",
@@ -30,6 +30,12 @@ tests/test_amazon_shop_live.py::test_search_for_headphones PASSED [ 40%]
 
 def test_files_run_grouped_by_area():
     assert [area_of(f) for f in FILES] == ["Login", "Group messages", "Group messages", "SMS", "Templates"]
+
+
+def test_current_step_is_the_test_pytest_has_started():
+    assert current_step(LOG) == "Send group message"
+    finished = LOG + "PASSED [ 60%]\n"
+    assert current_step(finished) == "Send group message"
 
 
 def test_readable_names():

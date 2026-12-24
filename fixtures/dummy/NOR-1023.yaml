@@ -1,0 +1,7 @@
+kind: ticket
+key: NOR-1023
+url: https://jira.example.com/browse/NOR-1023
+summary: Found a likely product bug on QH-1038
+description: >
+  Filed from QH-1038. SHP-14
+tags: [bug]

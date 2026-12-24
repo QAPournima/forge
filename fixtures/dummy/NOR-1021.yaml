@@ -1,0 +1,7 @@
+kind: ticket
+key: NOR-1021
+url: https://jira.example.com/browse/NOR-1021
+summary: Found a likely product bug on QH-1035
+description: >
+  Filed from QH-1035. LUM-318
+tags: [bug]

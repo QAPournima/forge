@@ -11,6 +11,14 @@ def chat_path(root: Path | None = None) -> Path:
     return (root or Path.cwd()) / ".forge" / "chat.json"
 
 
+def mark_terminal_session(open_: bool, root: Path | None = None) -> Path:
+    """Tell the IDE to show the AI-DLC sidebar while the terminal session is open."""
+    path = (root or Path.cwd()) / ".forge" / "terminal.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps({"open": bool(open_)}) + "\n")
+    return path
+
+
 def load_chat(root: Path | None = None) -> dict:
     path = chat_path(root)
     if not path.is_file():

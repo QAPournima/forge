@@ -28,13 +28,15 @@ from ondemand.plan_report import _file
 from ondemand.progress import plan_info
 from ondemand.runners import GitLabRunner, RunnerError, _run_title
 from ondemand import bugfix, develop, specify, support
+from ondemand.ide_chat import is_local_channel
 from ondemand.saved_tests import record as record_saved
 from ondemand.develop import TRIGGER as DEVELOP
 from ondemand.specify import TRIGGER as SPECIFY
 from ondemand.support import TRIGGER as SUPPORT
 from ondemand.validate import TRIGGER as VALIDATE, Validator, _esc
 from ondemand.slack_ui import (build_cancel_offer, build_closed, build_duplicate, build_following, build_form, build_specify_form, build_summary, build_validate_form, clock as _clock,
-                               duplicate_choices, duplicate_text, format_result, status_label, summary_text)
+                               duplicate_choices, duplicate_text, format_result, status_label, summary_text,
+                               with_run_links)
 
 def _repo_name(url: str) -> str:
     parts = [part for part in url.split("/") if part]
@@ -72,6 +74,52 @@ def _develop_summary(ticket: str) -> str:
         return ticket
     item = found.get("ticket") or {}
     return str(item.get("summary") or ticket)
+
+
+def _dummy_slack_token(token: str) -> bool:
+    value = (token or "").strip().lower()
+    return (not value) or value.startswith("dummy") or value in {"changeme", "xoxb-test", "xoxb-dummy"}
+
+
+def _looks_like_slack_id(value: str) -> bool:
+    text = (value or "").strip()
+    return len(text) > 1 and text[0] in {"U", "W"} and text[1:].isalnum()
+
+
+def _person_name(service, requester: str = "", channel: str = "") -> str:
+    """Return a stored name or email. Do not invent a name or return a Slack user id."""
+    requester = str(requester or "").strip()
+    if "@" in requester:
+        with service.store._lock:
+            row = service.store.conn.execute(
+                "SELECT name, email FROM users WHERE email = ?",
+                (requester.lower(),),
+            ).fetchone()
+        if row:
+            return (row["name"] or "").strip() or row["email"]
+        return requester
+    if requester:
+        with service.store._lock:
+            row = service.store.conn.execute(
+                "SELECT name, email FROM users WHERE email = ? OR name = ?",
+                (requester, requester),
+            ).fetchone()
+        if row:
+            return (row["name"] or "").strip() or row["email"]
+    slack = getattr(service, "slack", None)
+    primary = getattr(slack, "primary", slack)
+    token = str(getattr(primary, "token", "") or "")
+    if _looks_like_slack_id(requester) and slack is not None and token and not _dummy_slack_token(token):
+        lookup = getattr(slack, "user_label", None) or getattr(primary, "user_label", None)
+        if lookup is None:
+            return ""
+        try:
+            found = str(lookup(requester) or "").strip()
+        except Exception:
+            return ""
+        if found and found != requester and not _looks_like_slack_id(found):
+            return found
+    return ""
 
 
 def _review_step(status: str) -> str:
@@ -150,13 +198,35 @@ class Service:
             return job.report_url
         return self.page_url(request) or job.pipeline_url
 
+    def current_source(self, channel: str = "") -> str:
+        stored = str(getattr(self, "run_source", "") or "").strip().lower()
+        if stored in {"slack", "ide", "terminal", "workspace"}:
+            return stored
+        text = str(channel or "")
+        if text.startswith("WORKSPACE"):
+            return "workspace"
+        if text and text != "IDE":
+            return "slack"
+        return ""
+
+    def current_requester_name(self, requester: str = "", channel: str = "") -> str:
+        stored = str(getattr(self, "run_requester_name", "") or "").strip()
+        if stored:
+            return stored
+        return _person_name(self, requester, channel)
+
+    def remember_requester(self, table: str, row_id: int, requester: str = "", channel: str = "") -> None:
+        name = self.current_requester_name(requester, channel)
+        if name:
+            self.store.set_requester_name(table, row_id, name)
+
     def post_form(self, link_for=None, requester: str | None = None, channel: str | None = None) -> str:
         """link_for(ts) builds a start link; the link needs the form's own ts, so it is added after posting."""
         channel = channel or self.channel
         ts = self.slack.post_message(channel, "Please configure your test execution.",
                                      build_form(requester=requester))
         if requester:
-            self.store.add_form(channel, ts, requester)
+            self.store.add_form(channel, ts, requester, self.current_source(channel))
         if link_for:
             self.slack.update_message(
                 channel, ts, "Please configure your test execution.",
@@ -266,7 +336,7 @@ class Service:
     def run_from_form(self, user_id: str, channel: str, message_ts: str, selection: dict,
                       force: bool = False, links=None) -> RunResult:
         """links(message_ts, request) gives the signed Live progress / Notify me / Run anyway urls."""
-        if channel not in {self.channel, "IDE"}:
+        if channel != self.channel and not is_local_channel(channel):
             return RunResult(error=f"Run this in #{REVIEW_CHANNEL_NAME}.")
         existing = self.store.by_form(channel, message_ts)
         if existing:
@@ -291,9 +361,11 @@ class Service:
         permalink = self.slack.permalink(channel, message_ts)
         request = self.store.create(user_id, channel, message_ts, permalink, self.suite, jobs=gate.jobs,
                                      application=selection["application"],
-                                     auto_mode="1" if selection.get("auto") else None)
+                                     auto_mode="1" if selection.get("auto") else None,
+                                     source=self.store.form_source(channel, message_ts) or self.current_source(channel))
         if request is None:
             return RunResult(error=_CLOSED)
+        self.remember_requester("requests", request.id, user_id, channel)
         job = self.store.jobs(request.id)[0]
         position = self.store.queue_position(job.id, job.pool)
         status_url = getattr(self.runner, "status_url", None)
@@ -380,9 +452,11 @@ class Service:
                                     plan_job_id=job["id"], plan_note=note, plan_ticket=str(result.get("ticket") or ""),
                                     plan_scenarios=len(scenarios), not_run=not_run,
                                     ai_rows=shown(parts[0] if parts else ai), ai_part=1 if parts else None,
-                                    auto_mode=_auto_flag(plan.get("auto")))
+                                    auto_mode=_auto_flag(plan.get("auto")),
+                                    source=plan.get("source") or self.current_source(plan.get("slack_channel") or ""))
         if request is None or request.status != "queued":
             return  # a retry of a plan that already started
+        self.remember_requester("requests", request.id, plan["requester"], plan.get("slack_channel") or "")
         log.info("plan %s queued %s with %d tests", plan["id"], request.public_id, len(result["tests"]))
         self._offer_cancel(request)
         if request.auto_mode == "1" and request.ai_part != 2:
@@ -395,8 +469,10 @@ class Service:
                                        thread_ts=plan["message_ts"], plan_job_id=job["id"], plan_note=note,
                                        plan_ticket=str(result.get("ticket") or ""), plan_scenarios=len(scenarios),
                                        ai_rows=shown(parts[1]), ai_part=2,
-                                       auto_mode=_auto_flag(plan.get("auto")))
+                                       auto_mode=_auto_flag(plan.get("auto")),
+                                       source=plan.get("source") or self.current_source(plan.get("slack_channel") or ""))
             if second is not None:
+                self.remember_requester("requests", second.id, plan["requester"], plan.get("slack_channel") or "")
                 self._offer_cancel(second)
         self.dispatch()
         self._refresh_quietly(self.store.get(request.id))
@@ -476,6 +552,7 @@ class Service:
 
     def offer_bug(self, request, details: str = "a check failed") -> None:
         bug = self.store.add_bug(request.id, request.requester)
+        self.remember_requester("bugs", bug["id"], request.requester, request.slack_channel)
         self.store.update_bug(bug["id"], details=details)
         has_jira = bugfix.project_for(request.team) is not None
         try:
@@ -797,7 +874,10 @@ class Service:
         revised = update_confluence_page(
             latest["page_id"], apply_revision(latest["body"], note), state_dir=state,
         )
-        self._remember_prd(row, revised, approved=False, requested_by=requested_by, change_note=note)
+        self._remember_prd(
+            row, revised, approved=False, requested_by=requested_by, change_note=note,
+            proposed_fix=f"Updated the PRD with this change: {note}",
+        )
         return revised
 
     def _remember_prd(
@@ -809,6 +889,7 @@ class Service:
         requested_by: str = "",
         change_note: str = "",
         approved_by: str = "",
+        proposed_fix: str = "",
     ) -> None:
         stamp = datetime.now(timezone.utc).isoformat()
         fields = {
@@ -828,6 +909,7 @@ class Service:
             requested_by=requested_by or row.get("requester") or "",
             change_note=change_note,
             approved_by=approved_by,
+            proposed_fix=proposed_fix,
             created_at=stamp,
         )
         row["confluence_page_id"] = page["page_id"]
@@ -947,16 +1029,20 @@ class Service:
             user, channel, f"support-{thread_ts}-{case_id or 'new'}-{time.time_ns()}", "",
             self.suite, thread_ts=thread_ts, plan_note="support", plan_ticket="support",
             jobs=(JobPlan("support", WEB_POOL, "skipped", "Support replay finished in the thread."),),
+            source=self.current_source(channel),
         )
         if request is None:
             self.slack.reply(channel, thread_ts, "The support replay could not be saved.")
             return
+        self.remember_requester("requests", request.id, user, channel)
         findings = support.findings_text(request.public_id, case, result)
         if result["reproduced"]:
             bug = self.store.add_bug(request.id, user)
+            self.remember_requester("bugs", bug["id"], user, channel)
             self.store.update_bug(bug["id"], details=result["notes"])
         if case_id is None:
             row = self.store.add_support_case(user, channel, thread_ts, case, status, request.public_id)
+            self.remember_requester("support_cases", row["id"], user, channel)
         else:
             self.store.update_support_case(
                 case_id, problem=case["problem"], account=case["account"], test_data=case["test_data"],
@@ -1004,7 +1090,9 @@ class Service:
             return
         if len(brief) > 500:
             brief = brief[:497] + "..."
-        row = self.store.add_specification(user, channel, message["ts"], brief, status="choose")
+        row = self.store.add_specification(user, channel, message["ts"], brief, status="choose",
+                                           source=self.current_source(channel))
+        self.remember_requester("specifications", row["id"], user, channel)
         form_ts = self.slack.post_message(
             channel, "Start this specification", build_specify_form(brief, row["id"]), thread_ts=message["ts"],
         )
@@ -1052,10 +1140,8 @@ class Service:
         """Run one specification that already has an agent."""
         if auto is None:
             auto = row.get("auto_mode") == "1"
-        if auto:
-            self._run_spec_auto(row)
-            return
-        self.store.update_specification(row["id"], auto_mode=None)
+        self.store.update_specification(row["id"], auto_mode="1" if auto else None)
+        row["auto_mode"] = "1" if auto else None
         page = self._publish_prd(row, approved=False)
         self.slack.reply(
             row["slack_channel"], row["thread_ts"],
@@ -1066,25 +1152,20 @@ class Service:
             row["slack_channel"], row["thread_ts"],
             specify.prd_post(row["brief"], page_url=page.get("url") or ""),
         )
+        if auto:
+            learned = self._lesson_lines(None)
+            earlier = f" Learned earlier: {learned[-1]}" if learned else ""
+            self.slack.reply(
+                row["slack_channel"], row["thread_ts"],
+                "Auto mode is on. The PRD waits for a person to approve it. "
+                f"After that, tickets, code, QA, bug, fix, and retest continue.{earlier}",
+            )
         self._ask_spec(row, "prd")
 
     def _run_spec_auto(self, row: dict) -> str | None:
         self._launching.add(row["id"])
         try:
             self.store.update_specification(row["id"], status="auto", auto_mode="1")
-            learned = self._lesson_lines(None)
-            earlier = f" Learned earlier: {learned[-1]}" if learned else ""
-            page = self._publish_prd(row, approved=True)
-            self._remember_slice(row, page.get("ai_spec") or {})
-            self.slack.reply(
-                row["slack_channel"], row["thread_ts"],
-                "Auto mode is on. Agents run the PRD, tickets, code, QA, bug, fix, and retest "
-                f"without waiting for approval.{earlier}",
-            )
-            self.slack.reply(
-                row["slack_channel"], row["thread_ts"],
-                specify.prd_post(row["brief"], page_url=page.get("url") or ""),
-            )
             self.slack.reply(row["slack_channel"], row["thread_ts"], specify.tickets_post(row["id"], row["brief"]))
             key, url, ticket_text = specify.draft_target(row["id"], row["brief"])
             self.slack.reply(
@@ -1129,6 +1210,7 @@ class Service:
             )
             return
         bug = existing or self.store.add_bug(request.id, request.requester)
+        self.remember_requester("bugs", bug["id"], request.requester, request.slack_channel)
         self.store.update_bug(bug["id"], details=details)
         project = bugfix.project_for(request.team)
         key = f"{project}-{1000 + bug['id']}" if project else request.public_id
@@ -1182,14 +1264,15 @@ class Service:
         from ondemand.lessons import record
         record(Path(root), application or "storefront", text)
 
-    def specify_review(self, user_id: str, spec_id: str, decision: str, note: str = "") -> str | None:
+    def specify_review(self, user_id: str, spec_id: str, decision: str, note: str = "",
+                       reviewer_ok: bool = False) -> str | None:
         try:
             row = self.store.specification(int(spec_id))
         except (TypeError, ValueError):
             row = None
         if row is None:
             return "That specification does not exist."
-        if user_id != row["requester"]:
+        if not reviewer_ok and user_id != row["requester"]:
             return f"Only <@{row['requester']}> can answer this."
         raw_status = row["status"]
         if raw_status == "WAITING_PRD_APPROVAL":
@@ -1237,6 +1320,8 @@ class Service:
             return None
         if decision in ("approve", "yes") and status == "prd":
             self._approve_prd(row, user_id)
+            if row.get("auto_mode") == "1":
+                return self._run_spec_auto(row)
             self.slack.reply(row["slack_channel"], row["thread_ts"], specify.tickets_post(row["id"], row["brief"]))
             self._ask_spec(row, "tickets")
             return None
@@ -1321,8 +1406,10 @@ class Service:
                 break
 
     def _ask_spec(self, row: dict, step: str) -> None:
+        link = f"{self.public_url}/prd/QH-{row['id']}" if self.public_url else ""
+        text = f"Review this step. Specification: {link}" if link else "Review this step"
         ts = self.slack.post_message(
-            row["slack_channel"], "Review this step",
+            row["slack_channel"], text,
             specify.review_blocks(row["id"], step), thread_ts=row["thread_ts"],
         )
         stored = "WAITING_PRD_APPROVAL" if step == "prd" else step
@@ -1344,6 +1431,7 @@ class Service:
             limit=limit, open_statuses=develop.OPEN_STATUSES,
             spec_statuses=specify.BUSY_STATUSES,
         )
+        self.remember_requester("developments", row["id"], user, channel)
         if row["status"] == "queued":
             position = self.store.development_queue_position(row["id"])
             self.slack.reply(
@@ -1689,6 +1777,8 @@ class Service:
             request = self.store.get(job.request_id)
             log.info("request %s job %s finished %s", request.public_id, job.id, result.status)
             text = self._outcome_text(request, job, format_result(request, result, job.pipeline_url, job))
+            if request.status not in ("queued", "running"):
+                text = with_run_links(text, request.public_id, self.public_url)
             followers = [u for u in self.store.followers(request.id) if u != request.requester]
             if followers:
                 text += "\n\nAlso for: " + " ".join(f"<@{u}>" for u in followers)

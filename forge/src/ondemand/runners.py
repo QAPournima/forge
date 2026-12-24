@@ -14,8 +14,8 @@ import time
 from pathlib import Path
 
 from ondemand.catalog import APPLICATIONS, load_catalog
-from ondemand.progress import (area_progress, clean_trace, in_area_order, pytest_summary, render_status_page,
-                               run_counts)
+from ondemand.progress import (area_progress, clean_trace, current_step, in_area_order, pytest_summary,
+                               render_status_page, run_counts)
 from ondemand.expectations import load_expectations
 from ondemand.gitlab import GitLabError
 from ondemand.plan_report import _file, unit_statuses
@@ -344,6 +344,22 @@ class LocalRunner:
 
     def status_url(self, job_id: int) -> str:
         return f"{self.base_url}/status/{job_id}"
+
+    def live_counts(self, run_id: int, tests: tuple = ()) -> dict | None:
+        """Test counts and the current step from the local pytest log."""
+        folder = self.runs_dir / str(run_id)
+        log_file = folder / "pytest.log"
+        if not log_file.exists():
+            return None
+        log = log_file.read_text(errors="replace")
+        listed = folder / "tests.txt"
+        files = listed.read_text().split() if listed.exists() else self._live_files()
+        if tests:
+            wanted = set(tests)
+            files = [path for path in files if path in wanted or path.split("::")[0] in wanted]
+        counts = run_counts(area_progress(files, log, finished=False), log)
+        counts["step"] = current_step(log)
+        return counts
 
     def queued_page(self, title: str, note: str, tests: tuple = (), plan: dict | None = None) -> str:
         rows = area_progress(self._live_files(), "", finished=False)

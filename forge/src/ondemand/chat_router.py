@@ -1,6 +1,6 @@
-"""Send Slack-channel traffic to Slack, and IDE-channel traffic to the local IDE chat."""
+"""Send Slack-channel traffic to Slack, and IDE or workspace traffic to the local chat."""
 
-from ondemand.ide_chat import IDE_CHANNEL
+from ondemand.ide_chat import IDE_CHANNEL, is_local_channel
 
 
 class ChatRouter:
@@ -10,7 +10,9 @@ class ChatRouter:
         self.ide_channel = ide_channel
 
     def _pick(self, channel: str):
-        return self.ide if channel == self.ide_channel else self.primary
+        if channel == self.ide_channel or is_local_channel(channel):
+            return self.ide
+        return self.primary
 
     def post_message(self, channel: str, text: str, blocks, thread_ts: str | None = None) -> str:
         return self._pick(channel).post_message(channel, text, blocks, thread_ts)
@@ -35,6 +37,12 @@ class ChatRouter:
 
     def user_name(self, user_id: str) -> str:
         return self.primary.user_name(user_id)
+
+    def user_label(self, user_id: str) -> str:
+        lookup = getattr(self.primary, "user_label", None)
+        if lookup:
+            return lookup(user_id)
+        return ""
 
     def permalink(self, channel: str, ts: str) -> str:
         return self._pick(channel).permalink(channel, ts)

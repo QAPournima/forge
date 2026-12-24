@@ -1,0 +1,7 @@
+kind: ticket
+key: NOR-1027
+url: https://jira.example.com/browse/NOR-1027
+summary: Found a likely product bug on QH-1045
+description: >
+  Filed from QH-1045. SHP-16
+tags: [bug]

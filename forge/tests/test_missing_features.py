@@ -314,10 +314,16 @@ def test_auto_specifications_keep_their_agent_until_qa_finishes(tmp_path, monkey
         assert _start_spec(svc, slack, spec_id, slack.posts[-1]["ts"], auto=True) is None
         ids.append(spec_id)
     assert [svc.store.specification(int(spec_id))["status"] for spec_id in ids] == [
-        "testing", "testing", "testing", "queued",
+        "WAITING_PRD_APPROVAL", "WAITING_PRD_APPROVAL", "WAITING_PRD_APPROVAL", "WAITING_PRD_APPROVAL",
+    ]
+    for spec_id in ids[:3]:
+        assert svc.specify_review("U_ANA", spec_id, "approve") is None
+    assert [svc.store.specification(int(spec_id))["status"] for spec_id in ids] == [
+        "testing", "testing", "testing", "WAITING_PRD_APPROVAL",
     ]
     svc.store.update_specification(int(ids[0]), status="finished")
     svc._fill_agent_slot()
+    assert svc.specify_review("U_ANA", ids[3], "approve") is None
     assert svc.store.specification(int(ids[3]))["status"] == "testing"
 
 
@@ -331,8 +337,10 @@ def test_an_auto_spec_with_no_qa_run_frees_the_agent(tmp_path, monkeypatch):
     svc.store.update_specification(waiting["id"], auto_mode="1")
     svc._release_idle_spec_agents()
     assert svc.store.specification(held["id"])["status"] == "finished"
-    assert svc.store.specification(waiting["id"])["status"] == "testing"
+    assert svc.store.specification(waiting["id"])["status"] == "WAITING_PRD_APPROVAL"
     assert any("An agent is free. Starting SPEC-16." in reply["text"] for reply in slack.replies)
+    assert svc.specify_review("U_ANA", str(waiting["id"]), "approve") is None
+    assert svc.store.specification(waiting["id"])["status"] == "testing"
 
 
 def test_a_testing_spec_with_a_live_run_keeps_its_agent(tmp_path):
@@ -367,11 +375,13 @@ def test_a_failed_auto_start_lets_the_queued_spec_start(tmp_path, monkeypatch):
     svc.begin_specify(REVIEW_CHANNEL_ID, {"user": "U_ANA", "ts": "501.0"}, "SPEC-13")
     first = slack.posts[-1]["blocks"][-1]["elements"][0]["value"]
     assert _start_spec(svc, slack, first, auto=True) is None
+    assert svc.store.specification(int(first))["status"] == "WAITING_PRD_APPROVAL"
+    assert svc.specify_review("U_ANA", first, "approve") == "QA did not start."
     assert svc.store.specification(int(first))["status"] == "stopped"
     started = [row for row in (
         svc.store.specification_by_thread("t-next"),
     ) if row]
-    assert started and started[0]["status"] == "testing"
+    assert started and started[0]["status"] == "WAITING_PRD_APPROVAL"
     assert any("this agent is free" in reply["text"] for reply in slack.replies)
 
 
@@ -391,8 +401,14 @@ def test_auto_mode_runs_a_specification_without_approval(tmp_path):
     svc.begin_specify(REVIEW_CHANNEL_ID, {"user": "U_ANA", "ts": "401.0"}, "SPEC-12")
     spec_id = slack.posts[-1]["blocks"][-1]["elements"][0]["value"]
     assert _start_spec(svc, slack, spec_id, auto=True) is None
+    waiting = svc.store.specification(int(spec_id))
+    assert waiting["status"] == "WAITING_PRD_APPROVAL"
+    assert waiting["prd_status"] == "DRAFT"
     text = " ".join(item["text"] for item in slack.replies)
     assert "Auto mode is on" in text
+    assert "waits for a person to approve" in text
+    assert svc.specify_review("U_ANA", spec_id, "approve") is None
+    text = " ".join(item["text"] for item in slack.replies)
     assert "NOR-1042" in text
     assert "pull/42" in text
     assert any("QA validation started" in post["text"] for post in slack.posts)

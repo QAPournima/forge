@@ -17,7 +17,8 @@ from ondemand.ide_cli import post_command
 from ondemand.llm_session import attach_workflow, banner, detect_session, project_root
 from ondemand.mcp import serve_stdio
 from ondemand.session_sidebar import render_session_screen, render_sidebar
-from ondemand.session_tui import SessionScreen
+from ondemand.session_chat import replace_chat
+from ondemand.session_tui import SessionScreen, orchestrator_line
 from ondemand.slash_commands import model_lines, resolve_slash, slash_menu
 
 
@@ -106,8 +107,9 @@ def _repl(session: dict, opening: list[str] | None = None, first_command: list[s
     screen.start(opening or banner(session).splitlines())
     try:
         if first_command:
-            code, text = _command_result(first_command)
+            code, text, latest_id = _command_result(first_command)
             screen.add(text)
+            screen.note_progress_cursor(latest_id)
             if code and not text:
                 screen.add("The command did not finish.")
         while True:
@@ -126,9 +128,13 @@ def _repl(session: dict, opening: list[str] | None = None, first_command: list[s
             if line == "session":
                 screen.add(banner(session))
                 continue
-            screen.add(line)
-            _code, text = _command_result(session_command(line).split())
+            screen.add(line, "user")
+            finished = screen.follow(lambda: _command_result(session_command(line).split(), screen.messages))
+            if finished is None:
+                return 0
+            _code, text, latest_id = finished
             screen.add(text)
+            screen.note_progress_cursor(latest_id)
     finally:
         screen.stop()
     return 0
@@ -183,18 +189,27 @@ def _run_slash(screen: SessionScreen, session: dict, line: str) -> bool:
         screen.add("\n".join(model_lines(_load_sidebar(session))))
         return False
     if command == "/status":
-        _code, text = _command_result(["status"])
-        screen.add(text)
+        finished = screen.follow(lambda: _command_result(["status"]))
+        if finished is None:
+            return True
+        screen.add(finished[1])
+        screen.note_progress_cursor(finished[2])
         return False
     if command == "/aidlc":
-        _code, text = _command_result(["aidlc"])
-        screen.add(text)
+        finished = screen.follow(lambda: _command_result(["aidlc"]))
+        if finished is None:
+            return True
+        screen.add(finished[1])
+        screen.note_progress_cursor(finished[2])
         return False
     if command == "/session":
         screen.add(banner(session))
         return False
     if command == "/clear":
-        screen.left = banner(session).splitlines()
+        lines = banner(session).splitlines()
+        screen.left = list(lines)
+        screen.messages = [{"role": "forge", "text": line} for line in lines if line]
+        replace_chat(lines, orchestrator_line(screen.data))
         screen.draw()
         return False
     screen.add("Unknown slash command. Type / for the list.")
@@ -202,41 +217,31 @@ def _run_slash(screen: SessionScreen, session: dict, line: str) -> bool:
 
 
 def session_command(line: str) -> str:
-    """Keep workflow commands. Any other typed text is the requirements brief."""
-    text = (line or "").strip()
-    if not text or _known_session_command(text):
-        return text
-    return f"specify {text}"
+    """Send the typed line through the same command rules as Slack."""
+    return (line or "").strip()
 
 
-def _known_session_command(text: str) -> bool:
-    lowered = text.lower().strip()
-    if lowered.startswith("qualityhub") or lowered.startswith("change"):
-        return True
-    parts = lowered.split()
-    if not parts:
-        return False
-    first = parts[0]
-    return first in {
-        "specify", "validate", "develop", "support", "start", "approve", "yes", "ok",
-        "no", "skip", "cancel", "details", "status", "aidlc", "help", "?", "session",
-        "exit", "quit", "q",
-    }
-
-
-def _command_result(args: list[str]) -> tuple[int, str]:
-    text = session_command(" ".join(args).strip())
-    if not text or text in {"help", "-h", "--help"}:
-        return 0, HELP
-    code, body = post_command(text)
-    if body is None:
-        return code, "FORGE did not run that command."
-    lines = [body.get("text") or ""]
+def reply_text(body: dict, seen: list[dict] | None = None) -> str:
+    """Show the new reply. Older thread lines already in the chat stay out."""
+    known = {(row.get("text") or "").strip() for row in seen or []}
+    primary = (body.get("text") or "").strip()
+    lines = [primary] if primary else []
     for message in body.get("messages") or []:
         line = (message.get("text") or "").strip()
-        if line:
+        if line and line not in known and line != primary:
             lines.append(line)
-    return code, "\n".join(line for line in lines if line)
+            known.add(line)
+    return "\n".join(lines)
+
+
+def _command_result(args: list[str], seen: list[dict] | None = None) -> tuple[int, str, int]:
+    text = session_command(" ".join(args).strip())
+    if not text or text in {"help", "-h", "--help"}:
+        return 0, HELP, 0
+    code, body = post_command(text)
+    if body is None:
+        return code, "FORGE did not run that command.", 0
+    return code, reply_text(body, seen), int(body.get("latest_id") or 0)
 
 
 def _show_session(session: dict, main: str = "") -> None:

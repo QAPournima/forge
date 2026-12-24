@@ -31,6 +31,10 @@ def run_key_for(secret: str, message_ts: str) -> str:
 
 
 log = logging.getLogger("ondemand")
+_LOCAL_IDE_SIGN_IN = {
+    "email": (os.environ.get("FORGE_SESSION_EMAIL") or os.environ.get("FORGE_ADMIN_EMAIL") or "").strip(),
+    "password": os.environ.get("FORGE_SESSION_PASSWORD") or os.environ.get("FORGE_ADMIN_PASSWORD") or "",
+}
 
 
 def in_thread(work) -> None:
@@ -298,15 +302,24 @@ def create_app(service, signing_secret: str, run_secret: str = "", requester_id:
         if not ide_allowed(host, request.headers.get("X-Forge-Ide-Token", "")):
             return Response(status_code=403)
         body = await request.json()
-        return session_sidebar(
+        email = str(body.get("email") or "").strip()
+        password = str(body.get("password") or "")
+        if not email or not password:
+            email = email or _LOCAL_IDE_SIGN_IN["email"]
+            password = password or _LOCAL_IDE_SIGN_IN["password"]
+        data = session_sidebar(
             service.store,
-            str(body.get("email") or ""),
-            str(body.get("password") or ""),
+            email,
+            password,
             {
                 "label": str(body.get("session") or "FORGE"),
                 "mode": str(body.get("mode") or "standalone"),
             },
         )
+        if data.get("signed_in") and email and password:
+            _LOCAL_IDE_SIGN_IN["email"] = email
+            _LOCAL_IDE_SIGN_IN["password"] = password
+        return data
 
     @app.post("/api/ide/command")
     async def ide_command(request: Request):
@@ -323,7 +336,22 @@ def create_app(service, signing_secret: str, run_secret: str = "", requester_id:
             auto=bool(body.get("auto")),
             email=str(body.get("email") or ""),
             password=str(body.get("password") or ""),
+            source=str(body.get("source") or ""),
         )
+
+    @app.post("/api/ide/progress")
+    async def ide_progress_api(request: Request):
+        """Later IDE progress lines and the stored status of a running request."""
+        from ondemand.ide import ide_allowed, ide_progress
+        host = request.client.host if request.client else ""
+        if not ide_allowed(host, request.headers.get("X-Forge-Ide-Token", "")):
+            return Response(status_code=403)
+        body = await request.json()
+        try:
+            after_id = int(body.get("after_id") or 0)
+        except (TypeError, ValueError):
+            after_id = 0
+        return ide_progress(service, after_id)
 
     @app.post("/chat/teams")
     async def teams_message(request: Request):

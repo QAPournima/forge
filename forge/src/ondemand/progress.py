@@ -146,6 +146,23 @@ def area_progress(files: list[str], log: str, finished: bool) -> list[dict]:
     return rows
 
 
+def current_step(log: str) -> str:
+    """The test pytest has started and has not finished, or the last finished test."""
+    current = ""
+    last = ""
+    for line in (log or "").splitlines():
+        started = _STARTED.match(line)
+        if not started:
+            continue
+        name = readable(started.group(2))
+        if _RESULT.match(line):
+            last = name
+            current = ""
+        else:
+            current = name
+    return current or last
+
+
 def run_counts(rows: list[dict], log: str = "") -> dict:
     """Totals across areas for the Slack card; last is the most recently finished test in the log."""
     tests = [t for row in rows for t in row["tests"]]

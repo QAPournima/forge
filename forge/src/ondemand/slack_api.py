@@ -25,6 +25,11 @@ def verify_signature(body: bytes, timestamp: str, signature: str, secret: str) -
 NO_PREVIEW = {"unfurl_links": False, "unfurl_media": False}
 
 
+def _dummy_slack_token(token: str) -> bool:
+    value = (token or "").strip().lower()
+    return (not value) or value.startswith("dummy") or value in {"changeme", "xoxb-test", "xoxb-dummy"}
+
+
 class SlackError(Exception):
     pass
 
@@ -69,6 +74,18 @@ class SlackClient:
     def user_name(self, user_id: str) -> str:
         profile = self._api(f"users.info?{urlencode({'user': user_id})}", None, method_http="GET")["user"]
         return profile["profile"].get("display_name") or profile.get("real_name") or user_id
+
+    def user_label(self, user_id: str) -> str:
+        """Name or email for dashboard display. Empty when Slack only returns the user id."""
+        if _dummy_slack_token(self.token):
+            return ""
+        profile = self._api(f"users.info?{urlencode({'user': user_id})}", None, method_http="GET")["user"]
+        info = profile.get("profile") or {}
+        return (
+            str(info.get("display_name") or "").strip()
+            or str(profile.get("real_name") or "").strip()
+            or str(info.get("email") or "").strip()
+        )
 
     def permalink(self, channel: str, ts: str) -> str:
         query = urlencode({"channel": channel, "message_ts": ts})

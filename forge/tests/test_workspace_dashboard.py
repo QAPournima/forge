@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 from ondemand.admin import bootstrap_admin
 from ondemand.app import create_app
+from ondemand.catalog import canary_suite
 from ondemand.store import Store
 
 
@@ -278,9 +279,13 @@ def test_specification_history_tree_uses_stored_versions(tmp_path):
     history = client.get(f"/api/workspace/specifications/{spec_id}").json()
     assert history["version_count"] == 2
     assert history["history"][1]["change_note"] == "Keep the cart total visible."
+    assert history["history"][1]["proposed_fix"] == "Updated the PRD with this change: Keep the cart total visible."
     assert history["history"][1]["requested_by"] == "U-author"
     assert history["approver"] == "auto"
     assert history["author_differs"] is True
+    page = client.get("/workspace/specifications")
+    assert "Proposed fix" in page.text
+    assert "details and revision history" in page.text
 
 
 def test_jobs_show_linked_specification_jira_and_mr(tmp_path):
@@ -363,3 +368,196 @@ def test_quality_center_links_specification_jira_mr_and_bug_review(tmp_path):
     assert "Reviewed by" in page.text
     declined = client.get("/workspace/qa?tab=bugs")
     assert declined.status_code == 200
+
+
+def test_created_running_work_appears_in_live_task(tmp_path):
+    client, store = _client(tmp_path)
+    request = store.create("U1", "C1", "live.ts", None, canary_suite())
+    store.conn.execute("UPDATE requests SET status = 'running' WHERE id = ?", (request.id,))
+    store.conn.execute("UPDATE jobs SET status = 'running' WHERE request_id = ?", (request.id,))
+    store.conn.commit()
+    stored = store.conn.execute(
+        "SELECT organisation_id, workspace_id, status FROM requests WHERE id = ?", (request.id,)
+    ).fetchone()
+    job = store.conn.execute(
+        "SELECT organisation_id, workspace_id, status FROM jobs WHERE request_id = ?", (request.id,)
+    ).fetchone()
+    assert stored["organisation_id"] is not None
+    assert stored["workspace_id"] is not None
+    assert job["organisation_id"] == stored["organisation_id"]
+    assert job["status"] == "running"
+    client.post("/api/admin/session", json={"email": "admin@example.com", "password": "correct-horse"})
+    overview = client.get("/api/workspace/overview").json()
+    titles = [row["title"] for row in overview["active_work"]]
+    assert request.public_id in titles
+    live = next(row for row in overview["active_work"] if row["title"] == request.public_id)
+    assert live["status"] == "running"
+    assert live["children"]
+    assert live["children"][0]["status"] == "running"
+    page = client.get("/workspace")
+    assert "Live task" in page.text
+    assert "active_work" in page.text
+    assert 'target="_blank"' in page.text
+    assert "(row.children || []).forEach" not in page.text
+    agents = client.get("/workspace/agents")
+    assert "workspaceTimer" in agents.text
+    assert "Model not recorded" in agents.text
+
+
+def test_unscoped_insert_is_attached_to_the_default_workspace(tmp_path):
+    client, store = _client(tmp_path)
+    store.conn.execute(
+        """INSERT INTO requests (
+            public_id, requester, status, team, application, platforms, areas,
+            environment, test_type, slack_channel, form_message_ts, created_at
+        ) VALUES ('QH-2099', 'U1', 'running', 'shop', 'web', '[]', '[]', 'staging', 'full',
+                  'C1', 'QH-2099', '2026-12-24T12:00:00+00:00')"""
+    )
+    store.conn.commit()
+    row = store.conn.execute(
+        "SELECT organisation_id, workspace_id FROM requests WHERE public_id = 'QH-2099'"
+    ).fetchone()
+    assert row["organisation_id"] is not None
+    assert row["workspace_id"] is not None
+    client.post("/api/admin/session", json={"email": "admin@example.com", "password": "correct-horse"})
+    overview = client.get("/api/workspace/overview").json()
+    assert any(item["title"] == "QH-2099" and item["status"] == "running" for item in overview["active_work"])
+
+
+def test_dashboard_shows_the_stored_run_source(tmp_path):
+    client, store = _client(tmp_path)
+    _add_request(store, "QH-2101", "passed")
+    store.conn.execute(
+        """INSERT INTO requests (
+            public_id, requester, status, team, application, platforms, areas,
+            environment, test_type, slack_channel, form_message_ts, created_at
+        ) VALUES ('QH-2105', 'ide-user', 'passed', 'shop', 'web', '[]', '[]', 'staging', 'full',
+                  'IDE', 'QH-2105', '2026-12-24T12:00:00+00:00')"""
+    )
+    store.conn.execute(
+        """INSERT INTO requests (
+            public_id, requester, status, team, application, platforms, areas,
+            environment, test_type, slack_channel, form_message_ts, created_at, source
+        ) VALUES ('QH-2102', 'ide-user', 'running', 'shop', 'web', '[]', '[]', 'staging', 'full',
+                  'IDE', 'QH-2102', '2026-12-24T12:00:00+00:00', 'terminal')"""
+    )
+    store.conn.execute(
+        """INSERT INTO requests (
+            public_id, requester, status, team, application, platforms, areas,
+            environment, test_type, slack_channel, form_message_ts, created_at, source
+        ) VALUES ('QH-2103', 'ide-user', 'queued', 'shop', 'web', '[]', '[]', 'staging', 'full',
+                  'IDE', 'QH-2103', '2026-12-24T12:00:00+00:00', 'ide')"""
+    )
+    store.conn.execute(
+        """INSERT INTO requests (
+            public_id, requester, status, team, application, platforms, areas,
+            environment, test_type, slack_channel, form_message_ts, created_at, source
+        ) VALUES ('QH-2104', 'admin@example.com', 'failed', 'shop', 'web', '[]', '[]', 'staging', 'full',
+                  'IDE', 'QH-2104', '2026-12-24T12:00:00+00:00', 'workspace')"""
+    )
+    store.conn.commit()
+    client.post("/api/admin/session", json={"email": "admin@example.com", "password": "correct-horse"})
+    payload = client.get("/api/workspace/records?kind=requests").json()["rows"]
+    rows = {row["public_id"]: row["source_label"] for row in payload}
+    requesters = {row["public_id"]: row["requester_label"] for row in payload}
+    assert rows["QH-2101"] == "Slack"
+    assert rows["QH-2102"] == "terminal"
+    assert rows["QH-2103"] == "IDE"
+    assert rows["QH-2104"] == "workspace"
+    assert rows["QH-2105"] == "IDE"
+    assert requesters["QH-2101"] == "Name not recorded"
+    assert requesters["QH-2102"] == "Name not recorded"
+    assert requesters["QH-2103"] == "Name not recorded"
+    assert requesters["QH-2104"] == "admin@example.com"
+    overview = client.get("/api/workspace/overview").json()
+    live = {row["title"]: row["source_label"] for row in overview["active_work"]}
+    assert live["QH-2102"] == "terminal"
+    assert live["QH-2103"] == "IDE"
+    page = client.get("/workspace")
+    assert "row.source" in page.text
+    assert 'id="workspace-chat"' in page.text
+    assert "data-chat-start" in page.text
+    requests_page = client.get("/workspace/requests")
+    assert "Source" in requests_page.text
+    assert "source_label" in requests_page.text
+
+
+def test_approvals_page_can_approve_or_request_a_prd_change(tmp_path):
+    from ondemand.service import Service
+    from test_canary_poc import FakeGitLab
+    from test_keyword import ChannelSlack
+
+    store = Store(tmp_path / "ondemand.sqlite")
+    bootstrap_admin(store, email="admin@example.com", password="correct-horse")
+    slack = ChannelSlack()
+    service = Service(store, FakeGitLab(), slack, public_url="http://test")
+    client = TestClient(create_app(service, signing_secret="s"))
+    service.begin_specify("C1", {"user": "U1", "ts": "8.1"}, "Add a gift note on the cart")
+    spec = store.conn.execute("SELECT id FROM specifications ORDER BY id DESC LIMIT 1").fetchone()
+    assert service.start_specify("U1", str(spec["id"]), False) is None
+    waiting = store.specification(spec["id"])
+    assert waiting["status"] == "WAITING_PRD_APPROVAL"
+    denied = client.post(f"/api/workspace/specifications/{spec['id']}/review", json={"decision": "approve"})
+    assert denied.status_code == 401
+    client.post("/api/admin/session", json={"email": "admin@example.com", "password": "correct-horse"})
+    page = client.get("/workspace/approvals")
+    assert "Approve" in page.text
+    assert "Request change" in page.text
+    assert "Reviewed" in page.text
+    assert "data-review-reviewed" in page.text
+    assert "data-review-comment" in page.text
+    assert "review-card" in page.text
+    assert "data-view-spec" in page.text
+    assert "id='spec-side'" in page.text
+    assert ">View</button>" in page.text
+    assert "Open in new tab" in page.text
+    assert "id='spec-side-open'" in page.text
+    assert "spec-prd" in page.text
+    assert "Version history" in page.text
+    assert "spec-side-history" in page.text
+    assert "<details class=\"spec-side-history\">" in page.text or "<details class='spec-side-history'>" in page.text
+    assert "Draft specification" not in page.text
+    assert "requester_label" in page.text
+    assert "source_label" in page.text
+    records = client.get("/api/workspace/records?kind=approvals").json()["rows"]
+    assert records
+    assert records[0]["requester_label"] == "Name not recorded"
+    assert records[0]["source_label"] == "Slack"
+    empty = client.post(
+        f"/api/workspace/specifications/{spec['id']}/review",
+        json={"decision": "change", "comment": ""},
+    )
+    assert empty.status_code == 400
+    changed = client.post(
+        f"/api/workspace/specifications/{spec['id']}/review",
+        json={"decision": "change", "comment": "Show the note under the price."},
+    )
+    assert changed.status_code == 200
+    history = changed.json()
+    assert history["draft"]
+    assert history["prd_href"].startswith("/prd/")
+    assert history["status"] == "WAITING_PRD_APPROVAL"
+    assert history["history"][-1]["change_note"] == "Show the note under the price."
+    assert "Show the note under the price." in history["history"][-1]["proposed_fix"]
+    blocked = client.post(
+        f"/api/workspace/specifications/{spec['id']}/review",
+        json={"decision": "approve"},
+    )
+    assert blocked.status_code == 400
+    assert "reviewed" in blocked.json()["error"].lower()
+    marked = client.post(
+        f"/api/workspace/specifications/{spec['id']}/review",
+        json={"decision": "reviewed"},
+    )
+    assert marked.status_code == 200
+    assert marked.json()["prd_status"] == "REVIEWED"
+    assert store.specification(spec["id"])["status"] == "WAITING_PRD_APPROVAL"
+    approved = client.post(
+        f"/api/workspace/specifications/{spec['id']}/review",
+        json={"decision": "approve"},
+    )
+    assert approved.status_code == 200
+    row = store.specification(spec["id"])
+    assert row["prd_status"] == "APPROVED"
+    assert row["status"] == "tickets"
+    assert row["approver"]

@@ -46,6 +46,8 @@ OPEN_SPEC = (
     "queued", "prd", "WAITING_PRD_APPROVAL", "tickets", "code",
     "note_prd", "note_tickets", "note_code", "offer_qa", "auto",
 )
+ACTIVE_SPEC = ("prd", "tickets", "code", "auto")
+WAITING_SPEC = ("queued", "WAITING_PRD_APPROVAL", "note_prd", "note_tickets", "note_code", "offer_qa")
 OPEN_DEV = ("queued", "plan", "change", "note_plan", "note_change", "offer_test")
 MOVING_SPEC = ("queued", "auto")
 MOVING_DEV = ("queued",)
@@ -126,7 +128,9 @@ def mount_workspace(app: FastAPI, service) -> None:
         if error:
             return error
         try:
-            return overview_payload(store, user, workspace_id, project_id, date_from, date_to)
+            payload = overview_payload(store, user, workspace_id, project_id, date_from, date_to)
+            payload["active_work"] = [_with_source(row, store, service) for row in payload.get("active_work") or []]
+            return payload
         except PermissionError as denied:
             return JSONResponse({"error": str(denied)}, status_code=403)
         except KeyError as missing:
@@ -150,6 +154,7 @@ def mount_workspace(app: FastAPI, service) -> None:
                 rows = [_with_bug_links(store, row) for row in rows]
             if kind == "support":
                 rows = [_with_support_links(store, row) for row in rows]
+            rows = [_with_source(row, store, service) for row in rows]
             payload = {"kind": kind, "rows": rows, "filters": scope["filters"], "total": len(rows)}
             if page is not None:
                 payload.update(_paginate(rows, page, page_size))
@@ -158,6 +163,38 @@ def mount_workspace(app: FastAPI, service) -> None:
             return JSONResponse({"error": str(denied)}, status_code=403)
         except KeyError as missing:
             return JSONResponse({"error": f"No such {missing.args[0]}."}, status_code=404)
+
+    @app.get("/api/workspace/chat")
+    def workspace_chat_history(request: Request):
+        user, error = _require_user(store, request)
+        if error:
+            return error
+        from ondemand.workspace_chat import chat_history
+        return chat_history(service, user)
+
+    @app.post("/api/workspace/chat")
+    async def workspace_chat_send(request: Request):
+        user, error = _require_user(store, request)
+        if error:
+            return error
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse({"error": "Send the chat message as JSON."}, status_code=400)
+        from ondemand.workspace_chat import send_chat
+        return send_chat(service, user, str(body.get("text") or ""))
+
+    @app.post("/api/workspace/chat/action")
+    async def workspace_chat_action(request: Request):
+        user, error = _require_user(store, request)
+        if error:
+            return error
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse({"error": "Send the button click as JSON."}, status_code=400)
+        from ondemand.workspace_chat import chat_action
+        return chat_action(service, user, body if isinstance(body, dict) else {})
 
     @app.put("/api/workspace/agent-names")
     async def save_agent_names(request: Request):
@@ -200,6 +237,27 @@ def mount_workspace(app: FastAPI, service) -> None:
         except PermissionError as denied:
             return JSONResponse({"error": str(denied)}, status_code=403)
         return row
+
+    @app.post("/api/workspace/specifications/{spec_id}/review")
+    async def review_specification(spec_id: int, request: Request):
+        user, error = _require_user(store, request)
+        if error:
+            return error
+        from ondemand.access import has_permission
+        if not has_permission(store.conn, user["organisation_id"], user["role_key"], "approve_changes"):
+            return JSONResponse({"error": "This role cannot approve changes."}, status_code=403)
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse({"error": "Send the review as JSON."}, status_code=400)
+        try:
+            return _review_specification(service, user, spec_id, body)
+        except ValueError as invalid:
+            return JSONResponse({"error": str(invalid)}, status_code=400)
+        except KeyError:
+            return JSONResponse({"error": "No such specification."}, status_code=404)
+        except PermissionError as denied:
+            return JSONResponse({"error": str(denied)}, status_code=403)
 
     @app.get("/api/workspace/specifications/{spec_id}")
     def specification_history(spec_id: int, request: Request):
@@ -610,7 +668,8 @@ def _active_work(store, scope) -> list[dict]:
     where, params = _where(scope, "requests")
     for row in _rows(
         store,
-        f"""SELECT id, public_id, status, requester, project_id, created_at, started_at, finished_at
+        f"""SELECT id, public_id, status, requester, requester_name, project_id, created_at, started_at, finished_at,
+                   slack_channel, source
             FROM requests WHERE {where} AND status IN ('queued', 'running', 'plan', 'choose')
             ORDER BY id DESC LIMIT 20""",
         params,
@@ -635,7 +694,7 @@ def _active_work(store, scope) -> list[dict]:
     marks = ",".join("?" for _ in MOVING_DEV)
     for row in _rows(
         store,
-        f"""SELECT id, ticket, summary, status, requester, project_id, created_at, review_ts
+        f"""SELECT id, ticket, summary, status, requester, requester_name, project_id, created_at, review_ts, slack_channel
             FROM developments WHERE {where} AND status IN ({marks})
             ORDER BY id DESC LIMIT 20""",
         [*params, *MOVING_DEV],
@@ -657,12 +716,19 @@ def _active_work(store, scope) -> list[dict]:
         href = row.get("report_url") or (f"/r/{row['public_id']}" if row.get("public_id") else "/workspace/jobs")
         child = _work_item("Job", f"{row.get('public_id') or 'Job'} · {row.get('platform')}",
                            "Jobs", row, href, names)
+        child.update(_job_live_status(row))
         jobs_by_request.setdefault(row.get("public_id"), []).append(child)
     grouped = []
     used = set()
     for item in items:
         if item["kind"] == "Request":
             item["children"] = jobs_by_request.get(item["title"], [])
+            if item["children"]:
+                child = item["children"][0]
+                item["step"] = child.get("step") or ""
+                item["counts"] = child.get("counts")
+                if child.get("step"):
+                    item["next_action"] = child["step"]
             used.add(item["title"])
         grouped.append(item)
     for public_id, children in jobs_by_request.items():
@@ -706,6 +772,94 @@ def _next_action(status: str) -> str:
     return mapping.get(value, "Open record")
 
 
+SOURCE_LABELS = {
+    "slack": "Slack",
+    "ide": "IDE",
+    "terminal": "terminal",
+    "workspace": "workspace",
+}
+
+
+def source_label(row) -> str:
+    """Name the application that started this run, from the stored source."""
+    stored = str((row or {}).get("source") or "").strip().lower()
+    if stored in SOURCE_LABELS:
+        return SOURCE_LABELS[stored]
+    if stored in {"from slack", "from ide", "from terminal", "from workspace"}:
+        return SOURCE_LABELS[stored.replace("from ", "")]
+    channel = str((row or {}).get("slack_channel") or "")
+    if channel.startswith("WORKSPACE"):
+        return "workspace"
+    if channel == "IDE":
+        return "IDE"
+    if channel:
+        return "Slack"
+    return "Source not recorded"
+
+
+def requester_label(row, store=None, service=None) -> str:
+    """Show the stored user name or email. Do not invent a name."""
+    stored_name = str((row or {}).get("requester_name") or "").strip()
+    if stored_name and stored_name.lower() not in {"slack", "ide", "terminal", "workspace"}:
+        return stored_name
+    requester = str((row or {}).get("requester") or (row or {}).get("assignee") or "").strip()
+    if store is not None and requester:
+        found = _stored_person(store, requester)
+        if found:
+            return found
+    if "@" in requester:
+        return requester
+    if service is not None and requester:
+        from ondemand.service import _person_name
+        found = _person_name(service, requester, str((row or {}).get("slack_channel") or ""))
+        if found:
+            _cache_person(store, row, found)
+            return found
+    return "Name not recorded"
+
+
+def _stored_person(store, requester: str) -> str:
+    with store._lock:
+        row = store.conn.execute(
+            "SELECT name, email FROM users WHERE email = ? OR name = ?",
+            (requester.lower(), requester),
+        ).fetchone()
+    if row is None:
+        return ""
+    return (row["name"] or "").strip() or row["email"]
+
+
+def _cache_person(store, row, name: str) -> None:
+    if store is None or not name:
+        return
+    table = ""
+    row_id = (row or {}).get("id")
+    if (row or {}).get("public_id") and (row or {}).get("form_message_ts"):
+        table = "requests"
+    elif (row or {}).get("brief") is not None and (row or {}).get("thread_ts") is not None:
+        table = "specifications"
+    elif (row or {}).get("ticket") is not None:
+        table = "developments"
+    elif (row or {}).get("request_id") and (row or {}).get("bug_key") is not None or (row or {}).get("details") is not None:
+        table = "bugs"
+    elif (row or {}).get("problem") is not None:
+        table = "support_cases"
+    if table and row_id:
+        try:
+            store.set_requester_name(table, int(row_id), name)
+        except Exception:
+            return
+
+
+def _with_source(row: dict, store=None, service=None) -> dict:
+    item = dict(row)
+    item["source_label"] = source_label(row)
+    item["requester_label"] = requester_label(row, store, service)
+    if item.get("source") in SOURCE_LABELS.values() or str(item.get("source") or "").startswith("From "):
+        item["source"] = item["source_label"]
+    return item
+
+
 def _work_item(kind, title, stage, row, href, names=None) -> dict:
     updated = row.get("finished_at") or row.get("started_at") or row.get("review_ts") or row.get("created_at")
     project_id = row.get("project_id")
@@ -723,6 +877,14 @@ def _work_item(kind, title, stage, row, href, names=None) -> dict:
         "updated_at": updated,
         "href": href,
         "children": [],
+        "step": "",
+        "counts": None,
+        "source": row.get("source") or "",
+        "slack_channel": row.get("slack_channel") or "",
+        "requester": row.get("requester") or "",
+        "requester_name": row.get("requester_name") or "",
+        "source_label": source_label(row),
+        "requester_label": requester_label(row),
     }
 
 
@@ -737,13 +899,20 @@ def _approvals(store, scope) -> list[dict]:
     ):
         page_id = row.get("prd_page_id") or row.get("confluence_page_id")
         href = f"/prd/{page_id}" if page_id else "/workspace/approvals"
-        items.append(_work_item("Specification", row.get("brief") or f"Specification {row['id']}",
-                                "Reviews & Approvals", row, href, _project_names(scope)))
+        item = _work_item("Specification", row.get("brief") or f"Specification {row['id']}",
+                          "Reviews & Approvals", row, href, _project_names(scope))
+        item["id"] = row["id"]
+        item["reviewable"] = True
+        item["prd_href"] = href if page_id else ""
+        item["brief"] = row.get("brief") or ""
+        item["prd_status"] = row.get("prd_status") or ""
+        item["prd_waiting"] = row.get("status") in {"prd", "WAITING_PRD_APPROVAL"}
+        items.append(item)
     where, params = _where(scope, "developments")
     marks = ",".join("?" for _ in AWAITING_DEV)
     for row in _rows(
         store,
-        f"""SELECT id, ticket, summary, status, requester, project_id, created_at, review_ts
+        f"""SELECT id, ticket, summary, status, requester, requester_name, project_id, created_at, review_ts, slack_channel
             FROM developments WHERE {where} AND status IN ({marks}) ORDER BY id DESC""",
         [*params, *AWAITING_DEV],
     ):
@@ -753,7 +922,7 @@ def _approvals(store, scope) -> list[dict]:
     marks = ",".join("?" for _ in AWAITING_BUG)
     for row in _rows(
         store,
-        f"""SELECT bugs.id, bugs.status, bugs.requester, bugs.project_id, bugs.created_at, bugs.review_ts, requests.public_id
+        f"""SELECT bugs.id, bugs.status, bugs.requester, bugs.requester_name, bugs.project_id, bugs.created_at, bugs.review_ts, requests.public_id, requests.slack_channel, requests.source
             FROM bugs LEFT JOIN requests ON requests.id = bugs.request_id
             WHERE bugs.organisation_id = ? AND bugs.status IN ({marks})
             {"AND bugs.workspace_id = ?" if scope["workspace_id"] else ""}
@@ -895,12 +1064,16 @@ def _version_rows(store, row: dict) -> list[dict]:
         approved_by = saved.get("approved_by") or _prd_field(body, "Approved By")
         requested_by = saved.get("requested_by") or ""
         change_note = saved.get("change_note") or _prd_change_note(body)
+        proposed_fix = saved.get("proposed_fix") or (
+            f"Updated the PRD with this change: {change_note}" if change_note else ""
+        )
         issued = saved.get("created_at") or _version_issued_at(state, page_id, number, versions)
         history.append({
             "version": number,
             "status": status,
             "requested_by": requested_by,
             "change_note": change_note,
+            "proposed_fix": proposed_fix,
             "approved_by": approved_by,
             "issued_at": issued,
             "href": f"/prd/{page_id}?v={number}" if page_id else "",
@@ -948,9 +1121,17 @@ def _specification_history(store, user, spec_id: int) -> dict:
     if row.get("workspace_id") and row["workspace_id"] not in allowed:
         raise PermissionError("That workspace is not available.")
     history = _version_rows(store, row)
+    draft = row.get("brief") or ""
+    page_id = _page_id(row)
+    if page_id and history:
+        try:
+            draft = read_prd_version(page_id, history[-1]["version"], _confluence_dir(store)).get("body") or draft
+        except ValueError:
+            draft = draft
     return {
         "id": row["id"],
         "brief": row.get("brief") or f"Specification {row['id']}",
+        "draft": draft,
         "status": row.get("status") or "",
         "jira_id": row.get("jira_id") or "",
         "started_at": row.get("started_at") or "",
@@ -961,8 +1142,51 @@ def _specification_history(store, user, spec_id: int) -> dict:
         "approved_at": row.get("approved_at") or "",
         "author_differs": row.get("author_differs"),
         "prd_href": f"/prd/{_page_id(row)}" if _page_id(row) else "",
+        "prd_status": row.get("prd_status") or "",
+        "source": source_label(row),
+        "jira_url": row.get("jira_url") or "",
         "history": history,
     }
+
+
+def _review_specification(service, user, spec_id: int, body: dict) -> dict:
+    store = service.store
+    workspaces = _allowed_workspaces(store, user)
+    allowed = {item["id"] for item in workspaces}
+    with store._lock:
+        found = store.conn.execute(
+            "SELECT * FROM specifications WHERE id = ? AND organisation_id = ?",
+            (spec_id, user["organisation_id"]),
+        ).fetchone()
+    if found is None:
+        raise KeyError("specification")
+    row = dict(found)
+    if row.get("workspace_id") and row["workspace_id"] not in allowed:
+        raise PermissionError("That workspace is not available.")
+    decision = str(body.get("decision") or "").strip().lower()
+    comment = str(body.get("comment") or "").strip()
+    if decision not in {"approve", "change", "reviewed"}:
+        raise ValueError("Choose Reviewed, Approve, or send a comment as a change request.")
+    if decision == "change" and not comment:
+        raise ValueError("Add a comment. That comment is the change request.")
+    reviewer = str(user.get("name") or user.get("email") or "workspace").strip()
+    if decision == "reviewed":
+        if row.get("status") not in {"prd", "WAITING_PRD_APPROVAL"}:
+            raise ValueError("This specification is not waiting for a PRD review.")
+        store.update_specification(spec_id, prd_status="REVIEWED")
+        _audit(store, user["organisation_id"], user["user_id"], "specification.review", str(spec_id), "reviewed")
+        return _specification_history(store, user, spec_id)
+    if decision == "approve" and row.get("status") in {"prd", "WAITING_PRD_APPROVAL"}:
+        if str(row.get("prd_status") or "") != "REVIEWED":
+            raise ValueError("Mark the PRD as reviewed before approving it for development.")
+    mapped = "approve" if decision == "approve" else "change"
+    if decision == "approve" and row.get("status") == "offer_qa":
+        mapped = "yes"
+    error = service.specify_review(reviewer, str(spec_id), mapped, comment, reviewer_ok=True)
+    if error:
+        raise ValueError(error)
+    _audit(store, user["organisation_id"], user["user_id"], "specification.review", str(spec_id), decision)
+    return _specification_history(store, user, spec_id)
 
 
 def _job_mr_links(spec: dict | None) -> list[str]:
@@ -1131,11 +1355,61 @@ def _latest_row(store, sql: str, params) -> dict | None:
     return dict(row) if row else None
 
 
+def _agent_model(store, organisation_id: int, key: str) -> str:
+    row = store.conn.execute(
+        """SELECT r.model_id, p.name AS provider_name
+           FROM model_routes r
+           LEFT JOIN ai_providers p ON p.id = r.provider_id
+           WHERE r.organisation_id = ? AND r.agent_key = ?""",
+        (organisation_id, key),
+    ).fetchone()
+    used = store.conn.execute(
+        """SELECT model_id FROM usage_events
+           WHERE organisation_id = ? AND agent_key = ? AND model_id IS NOT NULL AND model_id != ''
+           ORDER BY id DESC LIMIT 1""",
+        (organisation_id, key),
+    ).fetchone()
+    if used and used["model_id"]:
+        return f"Model {used['model_id']}"
+    if row and row["model_id"]:
+        provider = f"{row['provider_name']} · " if row["provider_name"] else ""
+        return f"Model {provider}{row['model_id']} · usage not recorded"
+    return "Model not recorded"
+
+
+def _runs_dir() -> Path:
+    configured = os.environ.get("QH_RUNS_DIR")
+    if configured:
+        return Path(configured)
+    return Path(__file__).resolve().parents[2] / "state" / "runs"
+
+
+def _job_live_status(row: dict) -> dict:
+    run_id = row.get("pipeline_id") or row.get("id")
+    folder = _runs_dir() / str(run_id) if run_id else None
+    log_file = folder / "pytest.log" if folder else None
+    if not log_file or not log_file.exists():
+        return {"step": "", "counts": None}
+    from ondemand.progress import area_progress, current_step, run_counts
+
+    log = log_file.read_text(errors="replace")
+    listed = folder / "tests.txt"
+    files = listed.read_text().split() if listed.exists() else []
+    counts = run_counts(area_progress(files, log, finished=False), log) if files else None
+    step = current_step(log)
+    if counts and step:
+        step = (
+            f"{step} · {counts['passed']} passed · {counts['failed']} failed"
+            f" · {counts['skipped']} skipped · {counts['done']} of {counts['total']}"
+        )
+    return {"step": step, "counts": counts}
+
+
 def _agent_task(store, scope, key: str, state: str) -> dict:
     names = _project_names(scope)
     if key in {"requirements", "planning"}:
         where, params = _where(scope, "specifications")
-        statuses = OPEN_SPEC if state != "failed" else BLOCKED_SPEC
+        statuses = ACTIVE_SPEC if state == "active" else WAITING_SPEC if state == "waiting" else BLOCKED_SPEC
         marks = ",".join("?" for _ in statuses)
         row = _latest_row(
             store,
@@ -1151,10 +1425,11 @@ def _agent_task(store, scope, key: str, state: str) -> dict:
                 "href": "/workspace/specifications",
                 "project": names.get(row.get("project_id")) or "Unlinked",
                 "when": row.get("review_ts") or row.get("created_at"),
+                "step": str(row.get("status") or "").replace("_", " "),
             }
     if key in {"planning", "development"}:
         where, params = _where(scope, "developments")
-        statuses = OPEN_DEV if state != "failed" else BLOCKED_DEV
+        statuses = ("plan", "change") if state == "active" else OPEN_DEV if state == "waiting" else BLOCKED_DEV
         marks = ",".join("?" for _ in statuses)
         row = _latest_row(
             store,
@@ -1170,6 +1445,7 @@ def _agent_task(store, scope, key: str, state: str) -> dict:
                 "href": "/workspace/development",
                 "project": names.get(row.get("project_id")) or "Unlinked",
                 "when": row.get("review_ts") or row.get("created_at"),
+                "step": str(row.get("status") or "").replace("_", " "),
             }
     if key == "review":
         approvals = _approvals(store, scope)
@@ -1181,6 +1457,7 @@ def _agent_task(store, scope, key: str, state: str) -> dict:
                 "href": row.get("href") or "/workspace/approvals",
                 "project": row.get("project") or "Unlinked",
                 "when": row.get("updated_at"),
+                "step": str(row.get("status") or "").replace("_", " "),
             }
     if key in {"qa", "reporting"}:
         jobs = _job_rows(store, scope)
@@ -1191,26 +1468,32 @@ def _agent_task(store, scope, key: str, state: str) -> dict:
             preferred = [row for row in jobs if row.get("report_url")]
         if preferred:
             row = preferred[0]
+            live = _job_live_status(row)
             return {
                 "title": row.get("public_id") or f"Job {row.get('id')}",
                 "status": row.get("status"),
                 "href": row.get("href") or "/workspace/qa",
                 "project": names.get(row.get("project_id")) or "Unlinked",
                 "when": row.get("finished_at") or row.get("started_at") or row.get("created_at"),
+                "step": live.get("step") or "",
+                "counts": live.get("counts"),
             }
-    return {"title": "No current task", "status": state, "href": "/workspace/agents", "project": "", "when": None}
+    return {"title": "No current task", "status": state, "href": "/workspace/agents", "project": "", "when": None, "step": ""}
 
 
 def _agent_output_line(agent: dict) -> str:
     name = agent["display_name"]
     task = agent["current_task"]["title"]
+    model = agent.get("model") or "Model not recorded"
+    step = agent["current_task"].get("step") or ""
+    detail = f" Step: {step}." if step else ""
     if agent["state"] == "active":
-        return f"{name} is working on {task}."
+        return f"{name} is working on {task}.{detail} {model}."
     if agent["state"] == "waiting":
-        return f"{name} is waiting on {task}."
+        return f"{name} is waiting on {task}.{detail} {model}."
     if agent["state"] == "failed":
-        return f"{name} failed on {task}."
-    return f"{name} has no current task."
+        return f"{name} failed on {task}.{detail} {model}."
+    return f"{name} has no current task. {model}."
 
 
 def _agent_pipeline(agents: list[dict]) -> dict:
@@ -1231,8 +1514,8 @@ def _agents(store, scope) -> list[dict]:
     jobs_running = _count(store, "jobs", scope, ("running",))
     jobs_waiting = _count(store, "jobs", scope, ("queued",))
     jobs_failed = _count(store, "jobs", scope, ("failed",))
-    spec_active = _count(store, "specifications", scope, ("prd", "tickets", "code", "auto"))
-    spec_waiting = _count(store, "specifications", scope, ("queued", "WAITING_PRD_APPROVAL", "note_prd", "note_tickets", "note_code", "offer_qa"))
+    spec_active = _count(store, "specifications", scope, ACTIVE_SPEC)
+    spec_waiting = _count(store, "specifications", scope, WAITING_SPEC)
     spec_failed = _count(store, "specifications", scope, ("stopped",))
     dev_active = _count(store, "developments", scope, ("plan", "change"))
     dev_waiting = _count(store, "developments", scope, ("queued", "note_plan", "note_change", "offer_test"))
@@ -1246,7 +1529,7 @@ def _agents(store, scope) -> list[dict]:
         "development": (dev_active, dev_waiting, _count(store, "developments", scope, BLOCKED_DEV), dev_done),
         "review": (0, len(_approvals(store, scope)), 0, 0),
         "qa": (jobs_running, jobs_waiting, jobs_failed, jobs_done),
-        "reporting": (0, 0, jobs_failed, reports_done),
+        "reporting": (jobs_running, jobs_waiting, 0 if jobs_running or jobs_waiting else jobs_failed, reports_done),
     }
     names = {row["agent_key"]: row for row in _agent_name_rows(store, scope["organisation_id"])}
     agents = []
@@ -1279,6 +1562,7 @@ def _agents(store, scope) -> list[dict]:
                 )
             ),
         }
+        agent["model"] = _agent_model(store, scope["organisation_id"], key)
         agent["current_task"] = _agent_task(store, scope, key, state)
         agent["output"] = _agent_output_line(agent)
         agents.append(agent)
@@ -1571,8 +1855,8 @@ def _job_rows(store, scope) -> list[dict]:
     where, params = _job_where(scope)
     return _rows(
         store,
-        f"""SELECT jobs.*, requests.public_id, requests.requester, requests.plan_ticket,
-                   requests.thread_ts, requests.slack_channel
+        f"""SELECT jobs.*, requests.public_id, requests.requester, requests.requester_name, requests.plan_ticket,
+                   requests.thread_ts, requests.slack_channel, requests.source
             FROM jobs JOIN requests ON requests.id = jobs.request_id
             WHERE {where}
             ORDER BY jobs.id DESC""",
@@ -1586,7 +1870,7 @@ def _bug_rows(store, scope) -> list[dict]:
     return _rows(
         store,
         f"""SELECT bugs.*, requests.public_id, requests.plan_ticket,
-                   requests.thread_ts, requests.slack_channel
+                   requests.thread_ts, requests.slack_channel, requests.source
             FROM bugs LEFT JOIN requests ON requests.id = bugs.request_id
             WHERE {where}
             ORDER BY bugs.id DESC""",
@@ -1700,16 +1984,329 @@ def _filter_script(loader: str) -> str:
       return params.toString();
     }}
     async function load() {{
-      status.hidden = false;
-      status.textContent = 'Loading workspace…';
+      if (!window.workspaceReady) {{
+        status.hidden = false;
+        status.textContent = 'Loading workspace…';
+      }}
       error.hidden = true;
       {loader}
+      window.workspaceReady = true;
     }}
     document.getElementById('filters').addEventListener('submit', (event) => {{
       event.preventDefault();
       load();
     }});
     load();
+    """
+
+
+def _workspace_chat_panel() -> str:
+    return """
+    <aside class="workspace-chat" id="workspace-chat" aria-label="FORGE chat">
+      <div class="workspace-chat-head">
+        <div class="chat-head-copy">
+          <p class="kicker">FORGE chat</p>
+          <h2>Start a flow</h2>
+        </div>
+        <button type="button" id="chat-toggle" aria-controls="workspace-chat" aria-expanded="true" aria-label="Close chat" title="Close chat">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+            <path d="M15 6 9 12l6 6"/>
+          </svg>
+        </button>
+      </div>
+      <div class="workspace-chat-log" id="chat-log"><p class="chat-empty">Choose a flow, or type a qualityhub command.</p></div>
+      <div class="workspace-chat-compose">
+        <div class="chat-starters-panel" id="chat-starters-panel">
+          <div class="chat-starters-head">
+            <span>Flows</span>
+            <button type="button" id="chat-starters-toggle" aria-expanded="true" aria-controls="chat-starters" aria-label="Minimize flows" title="Minimize flows">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <path d="M6 15 12 9l6 6"/>
+              </svg>
+            </button>
+          </div>
+          <div class="chat-starters" id="chat-starters">
+            <button type="button" data-chat-start="qualityhub">Test request</button>
+            <button type="button" data-chat-prompt="validate">Validate</button>
+            <button type="button" data-chat-prompt="develop">Develop</button>
+            <button type="button" data-chat-prompt="specify">Specify</button>
+            <button type="button" data-chat-prompt="support">Support</button>
+          </div>
+        </div>
+        <label>Message
+          <textarea id="chat-text" rows="1" placeholder="qualityhub specify Add a gift note"></textarea>
+        </label>
+        <button type="button" id="chat-send">Send</button>
+        <p class="muted" id="chat-note" hidden></p>
+      </div>
+    </aside>
+    """
+
+
+def _workspace_chat_script() -> str:
+    return """
+    (() => {
+      const log = document.getElementById('chat-log');
+      const box = document.getElementById('chat-text');
+      const note = document.getElementById('chat-note');
+      const send = document.getElementById('chat-send');
+      const toggle = document.getElementById('chat-toggle');
+      const panel = document.getElementById('workspace-chat');
+      if (!log || !box || !send) return;
+      const escapeChat = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+      }[char]));
+      const plain = (value) => String(value || '')
+        .replace(/<([^|>]+)\\|([^>]+)>/g, '$2')
+        .replace(/<@([^>]+)>/g, '$1')
+        .replace(/:[a-z0-9_+-]+:/g, '')
+        .replace(/[*_`]/g, '')
+        .replace(/[ \\t]+\\n/g, '\\n')
+        .trim();
+      const rich = (value) => {
+        const text = String(value || '')
+          .replace(/<@([^>]+)>/g, '$1')
+          .replace(/:[a-z0-9_+-]+:/g, '')
+          .replace(/[*_`]/g, '');
+        const parts = [];
+        const pattern = /<([^|>]+)\\|([^>]+)>/g;
+        let last = 0;
+        let match = pattern.exec(text);
+        while (match) {
+          parts.push(escapeChat(text.slice(last, match.index)));
+          const href = match[1];
+          const label = match[2];
+          if (/^https?:\\/\\//.test(href) || href.startsWith('/')) {
+            parts.push('<a href="' + escapeChat(href) + '" target="_blank" rel="noopener">' + escapeChat(label) + '</a>');
+          } else {
+            parts.push(escapeChat(label));
+          }
+          last = match.index + match[0].length;
+          match = pattern.exec(text);
+        }
+        parts.push(escapeChat(text.slice(last)));
+        return parts.join('').replace(/[ \\t]+\\n/g, '\\n').trim();
+      };
+      const showNote = (text, bad) => {
+        note.hidden = !text;
+        note.textContent = text || '';
+        note.className = bad ? 'error' : 'muted';
+      };
+      const fieldValue = (block) => {
+        const element = block.element || {};
+        if (element.type === 'static_select') return (element.initial_option || {}).value || '';
+        if (element.type === 'plain_text_input') return element.initial_value || '';
+        return '';
+      };
+      const specifyStart = (message) => {
+        for (const block of message.blocks || []) {
+          if (block.type !== 'actions') continue;
+          const found = (block.elements || []).find((element) => element.action_id === 'specify_start');
+          if (found) return found;
+        }
+        return null;
+      };
+      const chatTime = (ts) => {
+        const value = Number(ts);
+        if (!value) return '';
+        return new Date(value * 1000).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'});
+      };
+      const renderBlocks = (message) => {
+        const blocks = message.blocks || [];
+        if (!blocks.length) return `<div class="chat-text">${rich(message.text)}</div>`;
+        const start = specifyStart(message);
+        const rendered = blocks.map((block) => {
+          if (block.type === 'section' || block.type === 'context') {
+            const text = ((block.text || {}).text) || ((block.elements || [])[0] || {}).text || message.text;
+            return `<div class="chat-text">${rich(text)}</div>`;
+          }
+          if (block.type === 'input') {
+            const element = block.element || {};
+            const label = ((block.label || {}).text) || block.block_id;
+            if (element.type === 'static_select') {
+              const options = element.options || (element.option_groups || []).flatMap((group) => group.options || []);
+              return `<label>${escapeChat(plain(label))}<select data-chat-field="${escapeChat(block.block_id)}" data-chat-kind="select">${options.map((option) =>
+                `<option value="${escapeChat(option.value)}" ${option.value === fieldValue(block) ? 'selected' : ''}>${escapeChat(plain((option.text || {}).text || option.value))}</option>`
+              ).join('')}</select></label>`;
+            }
+            if (element.type === 'checkboxes' && block.block_id === 'auto_mode') {
+              const checked = (element.initial_options || []).some((option) => option.value === 'on');
+              const action = start
+                ? ` data-chat-action="specify_start" data-chat-value="${escapeChat(start.value || '')}" data-chat-ts="${escapeChat(message.ts)}"`
+                : '';
+              return `<div class="chat-actions chat-mode" data-chat-field="auto_mode" data-chat-kind="mode" data-chat-mode="${checked ? 'on' : ''}">
+                <button type="button" class="${checked ? '' : 'secondary'}"${action} data-chat-mode-set="on">Auto mode</button>
+                <button type="button" class="${checked ? 'secondary' : ''}"${action} data-chat-mode-set="">Manual</button>
+              </div>`;
+            }
+            if (element.type === 'checkboxes') {
+              const checked = new Set((element.initial_options || []).map((option) => option.value));
+              return `<fieldset data-chat-field="${escapeChat(block.block_id)}" data-chat-kind="checks"><legend>${escapeChat(plain(label))}</legend>${(element.options || []).map((option) =>
+                `<label class="chat-check"><input type="checkbox" value="${escapeChat(option.value)}" ${checked.has(option.value) ? 'checked' : ''}> <span>${escapeChat(plain((option.text || {}).text || option.value))}</span></label>`
+              ).join('')}</fieldset>`;
+            }
+            const tag = element.multiline ? 'textarea' : 'input';
+            return `<label>${escapeChat(label)}<${tag} data-chat-field="${escapeChat(block.block_id)}" data-chat-kind="text">${escapeChat(fieldValue(block))}</${tag}></label>`;
+          }
+          if (block.type === 'actions') {
+            const elements = (block.elements || []).filter((element) => !(start && element.action_id === 'specify_start'));
+            if (!elements.length) return '';
+            return `<div class="chat-actions">${elements.map((element) =>
+              `<button type="button" class="${element.style === 'primary' ? '' : 'secondary'}" data-chat-action="${escapeChat(element.action_id || '')}" data-chat-value="${escapeChat(element.value || '')}" data-chat-ts="${escapeChat(message.ts)}">${escapeChat(((element.text || {}).text) || 'Continue')}</button>`
+            ).join('')}</div>`;
+          }
+          return '';
+        }).join('');
+        const hasForm = blocks.some((block) => block.type === 'input' || block.type === 'actions');
+        return hasForm ? `<div class="chat-form">${rendered}</div>` : rendered;
+      };
+      const collectValues = (root) => {
+        const values = {};
+        root.querySelectorAll('[data-chat-field]').forEach((field) => {
+          const id = field.dataset.chatField;
+          if (field.dataset.chatKind === 'select') {
+            values[id] = {[id]: {selected_option: {value: field.value}}};
+          } else if (field.dataset.chatKind === 'checks') {
+            values[id] = {[id]: {selected_options: [...field.querySelectorAll('input:checked')].map((input) => ({value: input.value}))}};
+          } else if (field.dataset.chatKind === 'mode') {
+            values[id] = {[id]: {selected_options: field.dataset.chatMode === 'on' ? [{value: 'on'}] : []}};
+          } else {
+            values[id] = {[id]: {value: field.value || ''}};
+          }
+        });
+        return values;
+      };
+      const render = (data) => {
+        const messages = data.messages || [];
+        const person = data.requester || 'You';
+        if (!messages.length) {
+          log.innerHTML = '<p class="chat-empty">Choose a flow, or type a qualityhub command.</p>';
+        } else {
+          log.innerHTML = messages.map((message) => {
+            const mine = message.user && message.user !== 'forge';
+            const who = mine ? person : 'FORGE';
+            const mark = escapeChat((who || 'F').slice(0, 1).toUpperCase());
+            const body = mine ? `<div class="chat-text">${escapeChat(plain(message.text))}</div>` : renderBlocks(message);
+            return `<article class="chat-line ${mine ? 'user' : ''}" data-chat-message="${escapeChat(message.ts)}"><span class="chat-avatar">${mark}</span><div class="chat-body"><div class="chat-meta"><span class="chat-who">${escapeChat(who)}</span><span class="chat-time">${escapeChat(chatTime(message.ts))}</span></div>${body}</div></article>`;
+          }).join('');
+        }
+        if (data.waiting) showNote(data.waiting, false);
+        log.scrollTop = log.scrollHeight;
+        log.querySelectorAll('[data-chat-mode-set]').forEach((button) => {
+          if (button.dataset.chatAction) return;
+          button.addEventListener('click', () => {
+            const field = button.closest('[data-chat-kind="mode"]');
+            if (!field) return;
+            field.dataset.chatMode = button.dataset.chatModeSet || '';
+            field.querySelectorAll('[data-chat-mode-set]').forEach((item) => {
+              item.classList.toggle('secondary', (item.dataset.chatModeSet || '') !== field.dataset.chatMode);
+            });
+          });
+        });
+        log.querySelectorAll('[data-chat-action]').forEach((button) => {
+          button.addEventListener('click', async () => {
+            const card = button.closest('[data-chat-message]');
+            const mode = button.closest('[data-chat-kind="mode"]');
+            if (mode && button.dataset.chatModeSet !== undefined) mode.dataset.chatMode = button.dataset.chatModeSet || '';
+            const response = await fetch('/api/workspace/chat/action', {
+              method: 'POST',
+              headers: {'Content-Type': 'application/json'},
+              body: JSON.stringify({
+                action_id: button.dataset.chatAction,
+                value: button.dataset.chatValue,
+                message_ts: button.dataset.chatTs,
+                values: collectValues(card || log),
+              }),
+            });
+            const body = await response.json();
+            if (response.status === 401) { window.location = '/workspace'; return; }
+            render(body);
+            if (!body.ok) showNote(body.text || 'The button could not be saved.', true);
+          });
+        });
+      };
+      const loadChat = async () => {
+        const response = await fetch('/api/workspace/chat');
+        if (response.status === 401) { window.location = '/workspace'; return; }
+        render(await response.json());
+      };
+      const sendChat = async (text) => {
+        const response = await fetch('/api/workspace/chat', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({text}),
+        });
+        const body = await response.json();
+        if (response.status === 401) { window.location = '/workspace'; return; }
+        box.value = '';
+        render(body);
+        if (!body.ok) showNote(body.text || 'The message could not be sent.', true);
+      };
+      send.addEventListener('click', () => sendChat(box.value));
+      box.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' && !event.shiftKey) {
+          event.preventDefault();
+          sendChat(box.value);
+        }
+      });
+      document.querySelectorAll('[data-chat-start]').forEach((button) => {
+        button.addEventListener('click', () => sendChat(button.dataset.chatStart));
+      });
+      document.querySelectorAll('[data-chat-prompt]').forEach((button) => {
+        button.addEventListener('click', async () => {
+          const kind = button.dataset.chatPrompt;
+          const titles = {
+            validate: 'Validate',
+            develop: 'Develop',
+            specify: 'Specify',
+            support: 'Support',
+          };
+          const hints = {
+            validate: 'Ticket or merge request',
+            develop: 'Ticket',
+            specify: 'Specification',
+            support: 'What the customer hit',
+          };
+          const answer = window.askPagePrompt
+            ? await window.askPagePrompt(titles[kind] || 'Details', hints[kind] || 'Details', hints[kind] || 'Details')
+            : '';
+          if (answer && answer.trim()) sendChat('qualityhub ' + kind + ' ' + answer.trim());
+        });
+      });
+      if (toggle && panel) {
+        const applyChat = (hidden) => {
+          panel.classList.toggle('chat-collapsed', hidden);
+          document.body.classList.toggle('chat-collapsed', hidden);
+          toggle.setAttribute('aria-expanded', hidden ? 'false' : 'true');
+          toggle.setAttribute('aria-label', hidden ? 'Open chat' : 'Close chat');
+          toggle.title = hidden ? 'Open chat' : 'Close chat';
+          localStorage.setItem('forge_chat', hidden ? 'closed' : 'open');
+        };
+        applyChat(localStorage.getItem('forge_chat') === 'closed');
+        toggle.addEventListener('click', () => {
+          applyChat(!panel.classList.contains('chat-collapsed'));
+        });
+      }
+      const startersPanel = document.getElementById('chat-starters-panel');
+      const startersToggle = document.getElementById('chat-starters-toggle');
+      const setStarters = (minimized) => {
+        if (!startersPanel || !startersToggle) return;
+        startersPanel.classList.toggle('starters-minimized', minimized);
+        startersToggle.setAttribute('aria-expanded', minimized ? 'false' : 'true');
+        startersToggle.setAttribute('aria-label', minimized ? 'Open flows' : 'Minimize flows');
+        startersToggle.title = minimized ? 'Open flows' : 'Minimize flows';
+        localStorage.setItem('forge-chat-starters', minimized ? 'minimized' : 'open');
+      };
+      if (startersToggle) {
+        setStarters(localStorage.getItem('forge-chat-starters') === 'minimized');
+        startersToggle.addEventListener('click', () => {
+          setStarters(!startersPanel.classList.contains('starters-minimized'));
+        });
+      }
+      loadChat();
+      window.clearInterval(window.workspaceChatTimer);
+      window.workspaceChatTimer = window.setInterval(loadChat, 3000);
+    })();
     """
 
 
@@ -1877,19 +2474,24 @@ def _overview_page(user) -> str:
         });
         svg.addEventListener('mouseleave', () => { tip.hidden = true; });
       }
+      const liveDetail = (row) => {
+        const counts = row.counts || {};
+        const bits = [row.next_action || 'Open record'];
+        if (row.step && row.step !== row.next_action) bits.push(row.step);
+        if (counts.total != null && counts.passed != null) {
+          bits.push(counts.passed + ' passed · ' + counts.failed + ' failed · ' + counts.skipped + ' skipped · ' + counts.done + ' of ' + counts.total);
+        }
+        return bits.join(' · ');
+      };
       const work = document.getElementById('work');
       work.hidden = false;
-      const liveTasks = [];
-      (data.active_work || []).forEach((row) => {
-        liveTasks.push(row);
-        (row.children || []).forEach((child) => liveTasks.push(child));
-      });
+      const liveTasks = data.active_work || [];
       work.className = 'live-task';
       work.innerHTML = '<div class="section-head"><div><h2>Live task</h2><p class="muted">Only queued or running work is shown here.</p></div></div>' +
         (liveTasks.length
           ? '<div class="live-slide"><button type="button" class="live-nav" data-live="-1" aria-label="Previous live task">‹</button><div class="live-track">' +
             liveTasks.map((row, index) =>
-              `<article class="live-card${index === 0 ? ' active' : ''}"><span>${escapeHtml(row.project || 'Unlinked')}</span><strong>${escapeHtml(row.title)}</strong><small>${escapeHtml(row.stage || '')} · ${escapeHtml(row.status || '')}</small><small>${escapeHtml(row.next_action || 'Open record')} · ${formatWhen(row.updated_at)}</small><a href="${escapeHtml(row.href)}">Open</a></article>`
+              `<article class="live-card${index === 0 ? ' active' : ''}"><span>${escapeHtml(row.project || 'Unlinked')}</span><strong>${escapeHtml(row.title)}</strong><small>${escapeHtml(row.stage || '')} · ${escapeHtml(row.status || '')} · ${escapeHtml(row.source_label || row.source || 'Source not recorded')}</small><small>${escapeHtml(liveDetail(row))} · ${formatWhen(row.updated_at)}</small><a href="${escapeHtml(row.href)}" target="_blank" rel="noopener">Open</a></article>`
             ).join('') + '</div><button type="button" class="live-nav" data-live="1" aria-label="Next live task">›</button></div><div class="live-dots">' +
             liveTasks.map((_, index) => `<button type="button" data-live-dot="${index}" class="${index === 0 ? 'active' : ''}" aria-label="Show live task ${index + 1}"></button>`).join('') + '</div>'
           : '<p class="muted">No live task is queued or running.</p>');
@@ -1913,7 +2515,11 @@ def _overview_page(user) -> str:
       }
       status.hidden = true;
     """)
-    return _shell("Dashboard", body, script, nav=_workspace_nav("Dashboard"))
+    script += """
+    window.clearInterval(window.workspaceTimer);
+    window.workspaceTimer = window.setInterval(() => load(), 4000);
+    """
+    return _shell("Dashboard", body, script + _workspace_chat_script(), nav=_workspace_nav("Dashboard"), aside=_workspace_chat_panel())
 
 
 def _section_page(user, page: str, title: str) -> str:
@@ -1934,10 +2540,12 @@ def _section_page(user, page: str, title: str) -> str:
         if page == "qa"
         else "Work pipeline and agent status for this workspace."
         if page == "agents"
-        else "Specifications and PRDs, with a linked Jira ID for tracking. Open a specification to see its revision history."
+        else "Specifications and PRDs, with a linked Jira ID for tracking. Open a specification to see its details, comments, proposed fixes, and every stored version."
         if page == "specifications"
         else "Jobs and tasks, with the linked specification, Jira issue, and merge request."
         if page == "jobs"
+        else "Approve a waiting specification or PRD, or send a comment as a change request. The next specification step starts only after a person approves."
+        if page == "approvals"
         else "Stored workspace records for the selected filters."
     )
     body = f"""
@@ -1952,6 +2560,7 @@ def _section_page(user, page: str, title: str) -> str:
     {"<section id='health' hidden><h2>Project health</h2></section>" if page == "projects" else ""}
     <section id="results" hidden></section>
     {"<section id='spec-history' class='table-card' hidden></section>" if page == "specifications" else ""}
+    {"<aside id='spec-side' class='spec-side' hidden><div class='spec-side-head'><h2>PRD</h2><div class='spec-side-actions'><a id='spec-side-open' href='#' target='_blank' rel='noopener' hidden>Open in new tab</a><button type='button' id='spec-side-close' class='secondary'>Close</button></div></div><div id='spec-side-body'></div></aside>" if page == "approvals" else ""}
     """
     script = _filter_script(f"""
       const overview = await fetch('/api/workspace/overview?' + queryString());
@@ -1990,12 +2599,13 @@ def _section_page(user, page: str, title: str) -> str:
             const current = agent.agent_key === pipeline.current_stage;
             const done = agent.state === 'idle' && agent.completed;
             const mark = agent.state === 'failed' ? '!' : (done ? '✓' : (current && agent.state !== 'waiting' ? '✓' : ''));
-            const detail = agent.current_task && agent.current_task.title !== 'No current task'
-              ? agent.current_task.title + (agent.current_task.status ? ' · ' + String(agent.current_task.status).replaceAll('_', ' ') : '')
-              : (agent.state === 'idle' ? 'No current task' : agent.state);
+            const task = agent.current_task || {{}};
+            const detail = task.title && task.title !== 'No current task'
+              ? [task.title, task.status ? String(task.status).replaceAll('_', ' ') : '', task.step || '', agent.model || 'Model not recorded'].filter(Boolean).join(' · ')
+              : (agent.state === 'idle' ? 'No current task' : agent.state) + ' · ' + (agent.model || 'Model not recorded');
             return `<li class="orch-step ${{escapeHtml(agent.state)}}${{current ? ' current' : ''}}${{done ? ' done' : ''}}"><span class="orch-dot">${{mark}}</span><a href="${{escapeHtml(agent.detail_href)}}"><strong>${{escapeHtml(agent.display_name)}}</strong><small>${{escapeHtml(detail)}}</small></a></li>`;
           }}).join('') + '</ol><aside class="orch-activity"><h2>Activity</h2>' + (meta.agents || []).map((agent) =>
-            `<a class="orch-activity-card" href="${{escapeHtml(agent.detail_href)}}"><span class="orch-avatar">${{escapeHtml((agent.display_name || '?').slice(0, 1))}}</span><span class="orch-activity-copy"><strong>${{escapeHtml(agent.display_name)}}</strong><small>${{escapeHtml((agent.current_task && agent.current_task.title) || 'No current task')}}</small></span><span class="orch-activity-meta"><time>${{formatWhen(agent.current_task && agent.current_task.when)}}</time><i class="orch-status ${{escapeHtml(agent.state)}}"></i></span></a>`
+            `<a class="orch-activity-card" href="${{escapeHtml(agent.detail_href)}}"><span class="orch-avatar">${{escapeHtml((agent.display_name || '?').slice(0, 1))}}</span><span class="orch-activity-copy"><strong>${{escapeHtml(agent.display_name)}}</strong><small>${{escapeHtml((agent.current_task && agent.current_task.title) || 'No current task')}}</small><small>${{escapeHtml((agent.current_task && agent.current_task.step) || agent.model || 'Model not recorded')}}</small></span><span class="orch-activity-meta"><time>${{formatWhen(agent.current_task && agent.current_task.when)}}</time><i class="orch-status ${{escapeHtml(agent.state)}}"></i></span></a>`
           ).join('') + '</aside></div>' +
           '<div class="agent-output"><h3>Output</h3>' + ((pipeline.output || []).length
             ? pipeline.output.map((line) => `<p><span>&gt;</span> ${{escapeHtml(line)}}</p>`).join('')
@@ -2036,16 +2646,16 @@ def _section_page(user, page: str, title: str) -> str:
           `<button type="button" data-page="${{pages}}" ${{page >= pages ? 'disabled' : ''}} aria-label="Last page">»</button></nav>`;
       }}
       function recordTable(rows) {{
-        return '<table><thead><tr><th>Record</th><th>Status</th><th>Requester</th><th>Created</th><th>Action</th></tr></thead><tbody>' +
+        return '<table><thead><tr><th>Record</th><th>Status</th><th>Source</th><th>Requester</th><th>Created</th><th>Action</th></tr></thead><tbody>' +
           rows.map((row) => {{
             const title = row.public_id || row.brief || row.ticket || row.problem || row.platform || row.name || ('#' + row.id);
             const href = row.report_url || (row.public_id ? '/r/' + row.public_id : (row.prd_page_id ? '/prd/' + row.prd_page_id : ''));
             const action = href ? `<a href="${{escapeHtml(href)}}">Open</a>` : '';
-            return `<tr><td>${{escapeHtml(title)}}</td><td>${{statusTag(row.status)}}</td><td>${{escapeHtml(row.requester || '')}}</td><td>${{formatWhen(row.created_at)}}</td><td>${{action}}</td></tr>`;
+            return `<tr><td>${{escapeHtml(title)}}</td><td>${{statusTag(row.status)}}</td><td>${{escapeHtml(row.source_label || 'Source not recorded')}}</td><td>${{escapeHtml(row.requester_label || 'Not recorded')}}</td><td>${{formatWhen(row.created_at)}}</td><td>${{action}}</td></tr>`;
           }}).join('') + '</tbody></table>';
       }}
       function specificationTable(rows) {{
-        return '<table><thead><tr><th>Record</th><th>Jira ID</th><th>Start</th><th>Completed</th><th>Versions</th><th>Status</th><th>Requester</th><th>Action</th></tr></thead><tbody>' +
+        return '<table><thead><tr><th>Record</th><th>Jira ID</th><th>Start</th><th>Completed</th><th>Versions</th><th>Status</th><th>Source</th><th>Requester</th><th>Action</th></tr></thead><tbody>' +
           rows.map((row) => {{
             const title = row.brief || ('Specification ' + row.id);
             const pageId = row.prd_page_id || row.confluence_page_id;
@@ -2056,11 +2666,11 @@ def _section_page(user, page: str, title: str) -> str:
               ? (row.jira_url ? `<a href="${{escapeHtml(row.jira_url)}}">${{escapeHtml(row.jira_id)}}</a>` : escapeHtml(row.jira_id))
               : 'Not linked';
             const versions = row.version_count ? String(row.version_count) : 'Not recorded';
-            return `<tr><td><button type="button" class="linkish" data-spec-history="${{escapeHtml(row.id)}}">${{escapeHtml(title)}}</button></td><td><div class="jira-link"><span>${{jira}}</span><input data-jira-id="${{escapeHtml(row.id)}}" maxlength="32" placeholder="SHP-13" value="${{escapeHtml(row.jira_id || '')}}"><button type="button" data-link-jira="${{escapeHtml(row.id)}}" disabled>Link</button></div></td><td>${{formatWhen(row.started_at || row.created_at)}}</td><td>${{row.completed_at ? formatWhen(row.completed_at) : 'Not recorded'}}</td><td>${{escapeHtml(versions)}}</td><td>${{statusTag(row.status)}}</td><td>${{escapeHtml(row.requester || '')}}</td><td>${{action}}</td></tr>`;
+            return `<tr><td><button type="button" class="linkish" data-spec-history="${{escapeHtml(row.id)}}">${{escapeHtml(title)}}</button></td><td><div class="jira-link"><span>${{jira}}</span><input data-jira-id="${{escapeHtml(row.id)}}" maxlength="32" placeholder="SHP-13" value="${{escapeHtml(row.jira_id || '')}}"><button type="button" data-link-jira="${{escapeHtml(row.id)}}" disabled>Link</button></div></td><td>${{formatWhen(row.started_at || row.created_at)}}</td><td>${{row.completed_at ? formatWhen(row.completed_at) : 'Not recorded'}}</td><td>${{escapeHtml(versions)}}</td><td>${{statusTag(row.status)}}</td><td>${{escapeHtml(row.source_label || 'Source not recorded')}}</td><td>${{escapeHtml(row.requester_label || 'Name not recorded')}}</td><td>${{action}}</td></tr>`;
           }}).join('') + '</tbody></table>';
       }}
       function jobTable(rows) {{
-        return '<table><thead><tr><th>Record</th><th>Specification</th><th>PRD</th><th>Jira issue</th><th>MR</th><th>Status</th><th>Requester</th><th>Created</th><th>Action</th></tr></thead><tbody>' +
+        return '<table><thead><tr><th>Record</th><th>Specification</th><th>PRD</th><th>Jira issue</th><th>MR</th><th>Status</th><th>Source</th><th>Requester</th><th>Created</th><th>Action</th></tr></thead><tbody>' +
           rows.map((row) => {{
             const title = row.public_id || ('Job ' + row.id);
             const spec = row.specification
@@ -2075,7 +2685,7 @@ def _section_page(user, page: str, title: str) -> str:
               return `<a href="${{escapeHtml(url)}}">MR ${{escapeHtml(label)}}</a>`;
             }}).join('<br>');
             const action = row.report_url ? `<a href="${{escapeHtml(row.report_url)}}">Open</a>` : (row.public_id ? `<a href="/r/${{escapeHtml(row.public_id)}}">Open</a>` : '');
-            return `<tr><td>${{escapeHtml(title)}}</td><td>${{spec}}</td><td>${{prd}}</td><td>${{jira}}</td><td>${{mrs || 'Not linked'}}</td><td>${{statusTag(row.status)}}</td><td>${{escapeHtml(row.requester || '')}}</td><td>${{formatWhen(row.created_at)}}</td><td>${{action}}</td></tr>`;
+            return `<tr><td>${{escapeHtml(title)}}</td><td>${{spec}}</td><td>${{prd}}</td><td>${{jira}}</td><td>${{mrs || 'Not linked'}}</td><td>${{statusTag(row.status)}}</td><td>${{escapeHtml(row.source_label || 'Source not recorded')}}</td><td>${{escapeHtml(row.requester_label || 'Not recorded')}}</td><td>${{formatWhen(row.created_at)}}</td><td>${{action}}</td></tr>`;
           }}).join('') + '</tbody></table>';
       }}
       function bugTable(rows) {{
@@ -2103,7 +2713,7 @@ def _section_page(user, page: str, title: str) -> str:
           }}).join('') + '</tbody></table>';
       }}
       function supportTable(rows) {{
-        return '<table><thead><tr><th>Record</th><th>Specification</th><th>PRD</th><th>Jira issue</th><th>MR</th><th>Status</th><th>Requester</th><th>Created</th><th>Action</th></tr></thead><tbody>' +
+        return '<table><thead><tr><th>Record</th><th>Specification</th><th>PRD</th><th>Jira issue</th><th>MR</th><th>Status</th><th>Source</th><th>Requester</th><th>Created</th><th>Action</th></tr></thead><tbody>' +
           rows.map((row) => {{
             const title = row.public_id || row.problem || ('Support ' + row.id);
             const spec = row.specification
@@ -2117,14 +2727,14 @@ def _section_page(user, page: str, title: str) -> str:
               const label = url.split('/').filter(Boolean).pop() || 'MR';
               return `<a href="${{escapeHtml(url)}}">MR ${{escapeHtml(label)}}</a>`;
             }}).join('<br>');
-            return `<tr><td>${{escapeHtml(title)}}</td><td>${{spec}}</td><td>${{prd}}</td><td>${{jira}}</td><td>${{mrs || 'Not linked'}}</td><td>${{statusTag(row.status)}}</td><td>${{escapeHtml(row.requester || '')}}</td><td>${{formatWhen(row.created_at)}}</td><td></td></tr>`;
+            return `<tr><td>${{escapeHtml(title)}}</td><td>${{spec}}</td><td>${{prd}}</td><td>${{jira}}</td><td>${{mrs || 'Not linked'}}</td><td>${{statusTag(row.status)}}</td><td>${{escapeHtml(row.source_label || 'Source not recorded')}}</td><td>${{escapeHtml(row.requester_label || 'Name not recorded')}}</td><td>${{formatWhen(row.created_at)}}</td><td></td></tr>`;
           }}).join('') + '</tbody></table>';
       }}
       function historyTree(data) {{
         const versions = (data.history || []).map((item) => {{
           const asked = item.asked_for_change
-            ? `<li>Asked for change by ${{escapeHtml(item.requested_by || 'Not recorded')}}</li>` +
-              `<li>Change: ${{escapeHtml(item.change_note || 'Not recorded')}}</li>`
+            ? `<li>Comment from ${{escapeHtml(item.requested_by || 'Not recorded')}}: ${{escapeHtml(item.change_note || 'Not recorded')}}</li>` +
+              `<li>Proposed fix: ${{escapeHtml(item.proposed_fix || 'Not recorded')}}</li>`
             : `<li>Author ${{escapeHtml(data.author || 'Not recorded')}}</li>`;
           const approved = item.approved_by
             ? `<li>Approved by ${{escapeHtml(item.approved_by)}}</li>`
@@ -2136,8 +2746,17 @@ def _section_page(user, page: str, title: str) -> str:
         const differs = data.author_differs
           ? '<li>Author and approver are different.</li>'
           : '';
-        return `<h2>${{escapeHtml(data.brief)}} revision history</h2>` +
+        const prd = data.prd_href ? `<a href="${{escapeHtml(data.prd_href)}}">View PRD</a>` : 'Not recorded';
+        const jira = data.jira_id
+          ? (data.jira_url ? `<a href="${{escapeHtml(data.jira_url)}}">${{escapeHtml(data.jira_id)}}</a>` : escapeHtml(data.jira_id))
+          : 'Not linked';
+        return `<h2>${{escapeHtml(data.brief)}} details and revision history</h2>` +
           '<ul class="history-tree">' +
+          `<li>Status ${{escapeHtml(data.status || 'Not recorded')}}</li>` +
+          `<li>PRD status ${{escapeHtml(data.prd_status || 'Not recorded')}}</li>` +
+          `<li>Source ${{escapeHtml(data.source || 'Source not recorded')}}</li>` +
+          `<li>Jira ID ${{jira}}</li>` +
+          `<li>PRD ${{prd}}</li>` +
           `<li>Start ${{data.started_at ? formatWhen(data.started_at) : 'Not recorded'}}</li>` +
           `<li>Completed ${{data.completed_at ? formatWhen(data.completed_at) : 'Not recorded'}}</li>` +
           `<li>Versions issued ${{escapeHtml(data.version_count || 0)}}</li>` +
@@ -2215,9 +2834,102 @@ def _section_page(user, page: str, title: str) -> str:
             `<a class="kpi-card" href="${{escapeHtml(agent.detail_href || '/workspace/agents')}}"><span>${{escapeHtml(agent.display_name || agent.agent_key)}} · ${{escapeHtml(agent.agent_key)}}</span><strong>${{escapeHtml(agent.state)}}</strong><small>${{escapeHtml((agent.current_task && agent.current_task.title) || 'No current task')}}</small><small>Active ${{escapeHtml(agent.active)}} · Waiting ${{escapeHtml(agent.waiting)}} · Failed ${{escapeHtml(agent.failed)}} · Completed ${{escapeHtml(agent.completed || 0)}}</small></a>`
           ).join('') + '</div>';
         }} else if (currentKind === 'approvals') {{
-          results.innerHTML = '<table><thead><tr><th>Work</th><th>Type</th><th>Status</th><th>Requester</th><th>Last updated</th><th>Action</th></tr></thead><tbody>' +
-            rows.map((row) => `<tr><td><a href="${{escapeHtml(row.href)}}">${{escapeHtml(row.title)}}</a></td><td>${{escapeHtml(row.kind)}}</td><td>${{statusTag(row.status)}}</td><td>${{escapeHtml(row.assignee)}}</td><td>${{formatWhen(row.updated_at)}}</td><td><a href="${{escapeHtml(row.href)}}">Open</a></td></tr>`).join('') +
-            '</tbody></table>' + pager(data);
+          results.innerHTML = '<div class="review-list">' + rows.map((row) => {{
+            const open = row.kind === 'Specification' && row.reviewable
+              ? `<button type="button" class="review-open" data-view-spec="${{escapeHtml(row.id)}}">View</button>`
+              : (row.href ? `<a class="review-open" href="${{escapeHtml(row.href)}}" target="_blank" rel="noopener">View</a>` : '');
+            const prdLink = row.prd_status === 'APPROVED' && row.prd_href
+              ? `<a class="review-open" href="${{escapeHtml(row.prd_href)}}" target="_blank" rel="noopener">PRD</a>`
+              : '';
+            const prdWaiting = row.kind === 'Specification' && row.reviewable && row.prd_waiting;
+            const reviewed = row.prd_status === 'REVIEWED' || row.prd_status === 'APPROVED';
+            const reviewedButton = prdWaiting && !reviewed
+              ? `<button type="button" class="review-reviewed" data-review-reviewed="${{escapeHtml(row.id)}}">Reviewed</button>`
+              : '';
+            const approveDisabled = prdWaiting && !reviewed ? ' disabled' : '';
+            const review = row.kind === 'Specification' && row.reviewable
+              ? `<div class="review-box"><label>Comment<textarea data-review-comment="${{escapeHtml(row.id)}}" rows="3" placeholder="Write the change request"></textarea></label><div class="review-actions">${{reviewedButton}}<button type="button" data-review-approve="${{escapeHtml(row.id)}}"${{approveDisabled}}>Approve</button><button type="button" class="review-change" data-review-change="${{escapeHtml(row.id)}}">Request change</button>${{open}}${{prdLink}}</div><p class="muted" data-review-note="${{escapeHtml(row.id)}}" hidden></p></div>`
+              : `<div class="review-actions">${{open}}${{prdLink}}</div>`;
+            const prdState = row.prd_status ? `<span>${{escapeHtml(row.prd_status)}}</span>` : '';
+            return `<article class="table-card review-card"><div class="review-head"><div><h2>${{escapeHtml(row.title)}}</h2><p class="review-meta"><span>${{escapeHtml(row.kind)}}</span>${{statusTag(row.status)}}<span>${{escapeHtml(row.requester_label || 'Name not recorded')}}</span><span>${{escapeHtml(row.source_label || 'Source not recorded')}}</span><span>${{formatWhen(row.updated_at)}}</span>${{prdState}}</p></div></div>${{review}}</article>`;
+          }}).join('') + '</div>' + pager(data);
+          results.querySelectorAll('[data-review-approve], [data-review-change], [data-review-reviewed]').forEach((button) => {{
+            button.addEventListener('click', async () => {{
+              const specId = button.dataset.reviewApprove || button.dataset.reviewChange || button.dataset.reviewReviewed;
+              const comment = (results.querySelector(`[data-review-comment="${{specId}}"]`) || {{}}).value || '';
+              const note = results.querySelector(`[data-review-note="${{specId}}"]`);
+              const decision = button.dataset.reviewReviewed ? 'reviewed' : (button.dataset.reviewApprove ? 'approve' : 'change');
+              const response = await fetch('/api/workspace/specifications/' + specId + '/review', {{
+                method: 'POST',
+                headers: {{'Content-Type': 'application/json'}},
+                body: JSON.stringify({{decision, comment}}),
+              }});
+              const body = await response.json();
+              if (note) {{
+                note.hidden = false;
+                note.textContent = response.ok
+                  ? (decision === 'reviewed' ? 'PRD marked as reviewed. Approve can now mark it approved for development.' : (decision === 'approve' ? 'Approved. The next specification step can start.' : 'Change request saved. The PRD was revised and is waiting for approval.'))
+                  : (body.error || 'The review could not be saved.');
+              }}
+              if (response.ok) loadRows();
+            }});
+          }});
+          const side = document.getElementById('spec-side');
+          const sideBody = document.getElementById('spec-side-body');
+          const closeSide = document.getElementById('spec-side-close');
+          const openSide = document.getElementById('spec-side-open');
+          const hideOpen = () => {{
+            if (!openSide) return;
+            openSide.hidden = true;
+            openSide.removeAttribute('href');
+          }};
+          if (closeSide && side) closeSide.onclick = () => {{ side.hidden = true; hideOpen(); }};
+          results.querySelectorAll('[data-view-spec]').forEach((button) => {{
+            button.addEventListener('click', async () => {{
+              if (!side || !sideBody) return;
+              side.hidden = false;
+              hideOpen();
+              sideBody.innerHTML = '<p class="muted spec-side-note">Loading the PRD.</p>';
+              const response = await fetch('/api/workspace/specifications/' + button.dataset.viewSpec);
+              const data = await response.json();
+              if (!response.ok) {{
+                sideBody.innerHTML = '<p class="muted spec-side-note">' + escapeHtml(data.error || 'The PRD could not be loaded.') + '</p>';
+                return;
+              }}
+              const href = String(data.prd_href || '');
+              if (!href) {{
+                sideBody.innerHTML = '<p class="muted spec-side-note">PRD not recorded.</p>';
+                return;
+              }}
+              if (openSide) {{
+                openSide.hidden = false;
+                openSide.href = href;
+              }}
+              const versions = (data.history || []).map((item) => {{
+                const asked = item.asked_for_change
+                  ? '<li>Comment from ' + escapeHtml(item.requested_by || 'Not recorded') + ': ' + escapeHtml(item.change_note || 'Not recorded') + '</li>' +
+                    '<li>Proposed fix: ' + escapeHtml(item.proposed_fix || 'Not recorded') + '</li>'
+                  : '<li>Author ' + escapeHtml(data.author || 'Not recorded') + '</li>';
+                const approved = item.approved_by
+                  ? '<li>Approved by ' + escapeHtml(item.approved_by) + '</li>'
+                  : '';
+                const issued = item.issued_at ? '<li>Issued ' + formatWhen(item.issued_at) + '</li>' : '';
+                const open = item.href ? '<li><a href="' + escapeHtml(item.href) + '" target="_blank" rel="noopener">Open v' + escapeHtml(item.version) + '</a></li>' : '';
+                return '<li><strong>Version ' + escapeHtml(item.version) + '</strong> · ' + escapeHtml(item.status || 'Status not recorded') + '<ul>' + asked + approved + issued + open + '</ul></li>';
+              }}).join('') || '<li>No stored versions.</li>';
+              sideBody.innerHTML = '<iframe class="spec-prd" title="PRD" src="' + escapeHtml(href) + '"></iframe>' +
+                '<details class="spec-side-history"><summary>Version history</summary><ul class="history-tree">' + versions + '</ul></details>';
+              const frame = sideBody.querySelector('.spec-prd');
+              if (frame && openSide) {{
+                frame.addEventListener('load', () => {{
+                  try {{
+                    const path = frame.contentWindow.location.pathname + frame.contentWindow.location.search;
+                    if (path.indexOf('/prd/') === 0) openSide.href = path;
+                  }} catch (err) {{}}
+                }});
+              }}
+            }});
+          }});
         }} else if (currentKind === 'projects' || currentKind === 'settings') {{
           const workspaceTable = '<table><thead><tr><th>Name</th><th>Status</th><th>Workspace</th></tr></thead><tbody>' +
             rows.map((row) => `<tr><td>${{escapeHtml(row.name)}}</td><td>${{escapeHtml(row.status)}}</td><td>${{escapeHtml(row.workspace_name || row.slug || '')}}</td></tr>`).join('') +
@@ -2305,4 +3017,9 @@ def _section_page(user, page: str, title: str) -> str:
       window.loadRows = loadRows;
       await loadRows();
     """)
-    return _shell(title, body, script, nav=_workspace_nav(title))
+    if page == "agents":
+        script += """
+        window.clearInterval(window.workspaceTimer);
+        window.workspaceTimer = window.setInterval(() => load(), 4000);
+        """
+    return _shell(title, body, script + _workspace_chat_script(), nav=_workspace_nav(title), aside=_workspace_chat_panel())

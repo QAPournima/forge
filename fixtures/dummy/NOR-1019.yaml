@@ -1,0 +1,7 @@
+kind: ticket
+key: NOR-1019
+url: https://jira.example.com/browse/NOR-1019
+summary: Found a likely product bug on QH-1031
+description: >
+  Filed from QH-1031. PR-38
+tags: [bug]
