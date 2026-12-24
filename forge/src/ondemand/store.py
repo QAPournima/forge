@@ -407,7 +407,7 @@ class Store:
             self.conn.commit()
 
     def update_bug(self, bug_id: int, **fields) -> None:
-        allowed = {"status", "bug_key", "details", "seen_ts", "review_ts"}
+        allowed = {"status", "bug_key", "details", "seen_ts", "review_ts", "reviewed_by", "reviewed_at", "review_decision"}
         pairs = [(key, value) for key, value in fields.items() if key in allowed]
         if not pairs:
             return
@@ -545,7 +545,8 @@ class Store:
     def update_specification(self, spec_id: int, **fields) -> None:
         allowed = {
             "status", "mr_url", "seen_ts", "review_ts", "auto_mode",
-            "confluence_page_id", "confluence_version", "prd_status", "ticket_queue", "ai_spec",
+            "confluence_page_id", "confluence_version", "prd_status", "ticket_queue", "ai_spec", "jira_id",
+            "finished_at", "approver", "approved_at",
         }
         pairs = [(key, value) for key, value in fields.items() if key in allowed]
         if not pairs:
@@ -557,6 +558,42 @@ class Store:
                 [value for _key, value in pairs] + [spec_id],
             )
             self.conn.commit()
+
+    def save_specification_revision(
+        self,
+        specification_id: int,
+        version: int,
+        *,
+        status: str = "",
+        requested_by: str = "",
+        change_note: str = "",
+        approved_by: str = "",
+        created_at: str = "",
+    ) -> None:
+        stamp = created_at or datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            self.conn.execute(
+                """INSERT INTO specification_revisions (
+                    specification_id, version, status, requested_by, change_note, approved_by, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(specification_id, version) DO UPDATE SET
+                    status = excluded.status,
+                    requested_by = CASE WHEN excluded.requested_by != '' THEN excluded.requested_by ELSE specification_revisions.requested_by END,
+                    change_note = CASE WHEN excluded.change_note != '' THEN excluded.change_note ELSE specification_revisions.change_note END,
+                    approved_by = CASE WHEN excluded.approved_by != '' THEN excluded.approved_by ELSE specification_revisions.approved_by END
+                """,
+                (specification_id, int(version), status, requested_by, change_note, approved_by, stamp),
+            )
+            self.conn.commit()
+
+    def specification_revisions(self, specification_id: int) -> list[dict]:
+        with self._lock:
+            rows = self.conn.execute(
+                """SELECT * FROM specification_revisions
+                   WHERE specification_id = ? ORDER BY version""",
+                (specification_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     def specifications_with_status(self, statuses: tuple[str, ...]) -> list[dict]:
         if not statuses:

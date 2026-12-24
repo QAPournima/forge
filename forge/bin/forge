@@ -1,0 +1,32 @@
+#!/bin/sh
+ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+export PYTHONPATH="$ROOT/src${PYTHONPATH:+:$PYTHONPATH}"
+
+usable() {
+  [ -n "$1" ] && [ -x "$1" ] && "$1" -c 'import yaml,fastapi' >/dev/null 2>&1
+}
+
+if usable "${FORGE_PYTHON:-}"; then
+  PY="$FORGE_PYTHON"
+elif usable "$ROOT/.venv/bin/python"; then
+  PY="$ROOT/.venv/bin/python"
+else
+  PY=""
+  for candidate in python3.11 python3 python; do
+    path=$(command -v "$candidate" 2>/dev/null || true)
+    if usable "$path"; then
+      PY="$path"
+      break
+    fi
+  done
+fi
+
+if [ -z "$PY" ]; then
+  echo "FORGE needs a Python that has its libraries."
+  echo "From this folder run:"
+  echo "  python3.11 -m venv .venv"
+  echo "  .venv/bin/pip install -e \".[dev]\""
+  exit 1
+fi
+
+exec "$PY" -m ondemand.forge_cli "$@"

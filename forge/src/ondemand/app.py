@@ -277,6 +277,54 @@ def create_app(service, signing_secret: str, run_secret: str = "", requester_id:
                  force: str = Form("")):
         return submit_run(ts, key, force=force == "1", platforms=platforms)
 
+    @app.post("/mcp")
+    async def mcp_rpc(request: Request):
+        """JSON-RPC MCP endpoint for an open Claude, OpenCode, or Cursor session."""
+        from ondemand.ide import ide_allowed
+        from ondemand.mcp import handle_rpc
+        host = request.client.host if request.client else ""
+        if not ide_allowed(host, request.headers.get("X-Forge-Ide-Token", "")):
+            return Response(status_code=403)
+        body = await request.json()
+        reply = handle_rpc(body)
+        return reply or {"jsonrpc": "2.0", "result": {}}
+
+    @app.post("/api/ide/sidebar")
+    async def ide_sidebar(request: Request):
+        """Session sidebar for the signed-in role. Local IDE calls only."""
+        from ondemand.ide import ide_allowed
+        from ondemand.session_sidebar import session_sidebar
+        host = request.client.host if request.client else ""
+        if not ide_allowed(host, request.headers.get("X-Forge-Ide-Token", "")):
+            return Response(status_code=403)
+        body = await request.json()
+        return session_sidebar(
+            service.store,
+            str(body.get("email") or ""),
+            str(body.get("password") or ""),
+            {
+                "label": str(body.get("session") or "FORGE"),
+                "mode": str(body.get("mode") or "standalone"),
+            },
+        )
+
+    @app.post("/api/ide/command")
+    async def ide_command(request: Request):
+        """Same sentences as Slack, from an IDE terminal. Messages stay on this machine."""
+        from ondemand.ide import ide_allowed, run_ide_command
+        host = request.client.host if request.client else ""
+        if not ide_allowed(host, request.headers.get("X-Forge-Ide-Token", "")):
+            return Response(status_code=403)
+        body = await request.json()
+        return run_ide_command(
+            service,
+            str(body.get("text") or ""),
+            str(body.get("user") or ""),
+            auto=bool(body.get("auto")),
+            email=str(body.get("email") or ""),
+            password=str(body.get("password") or ""),
+        )
+
     @app.post("/chat/teams")
     async def teams_message(request: Request):
         """A Teams activity, or a plain {text, from} body. Same words as the Slack channel."""
@@ -342,7 +390,9 @@ def create_app(service, signing_secret: str, run_secret: str = "", requester_id:
         return Response(status_code=200)
 
     from ondemand.admin import mount_admin
+    from ondemand.workspace import mount_workspace
     mount_admin(app, service)
+    mount_workspace(app, service)
     return app
 
 
