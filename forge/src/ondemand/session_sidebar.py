@@ -110,6 +110,13 @@ def write_sidebar_snapshot(data: dict, root: Path | None = None) -> Path:
     folder = root / ".forge"
     folder.mkdir(exist_ok=True)
     path = folder / "sidebar.json"
+    if path.is_file() and not data.get("signed_in"):
+        try:
+            previous = json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError):
+            previous = {}
+        if previous.get("signed_in"):
+            return path
     payload = {
         "signed_in": bool(data.get("signed_in")),
         "status": data.get("status") or "Idle",

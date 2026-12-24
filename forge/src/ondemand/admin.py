@@ -1207,8 +1207,10 @@ def _admin_nav(active: str, role_key: str = "") -> str:
     )
 
 
-def _shell(title: str, body: str, script: str, nav: str = "") -> str:
+def _shell(title: str, body: str, script: str, nav: str = "", aside: str = "") -> str:
     layout = "with-sidebar" if nav else ""
+    if aside:
+        layout = (layout + " with-chat").strip()
     early = (
         "<script>"
         "if(localStorage.getItem('forge_theme')==='light')"
@@ -1250,6 +1252,8 @@ def _shell(title: str, body: str, script: str, nav: str = "") -> str:
       const cancel = document.getElementById('page-modal-cancel');
       document.getElementById('page-modal-title').textContent = title;
       document.getElementById('page-modal-message').textContent = message;
+      const field = document.getElementById('page-modal-field');
+      if (field) field.hidden = true;
       ok.textContent = actionLabel || 'Confirm';
       cancel.hidden = false;
       modal.hidden = false;
@@ -1271,6 +1275,8 @@ def _shell(title: str, body: str, script: str, nav: str = "") -> str:
       const cancel = document.getElementById('page-modal-cancel');
       document.getElementById('page-modal-title').textContent = title;
       document.getElementById('page-modal-message').textContent = message;
+      const field = document.getElementById('page-modal-field');
+      if (field) field.hidden = true;
       ok.textContent = 'OK';
       cancel.hidden = true;
       modal.hidden = false;
@@ -1283,6 +1289,43 @@ def _shell(title: str, body: str, script: str, nav: str = "") -> str:
       };
       const onKey = (event) => { if (event.key === 'Escape' || event.key === 'Enter') finish(); };
       ok.onclick = finish;
+      document.addEventListener('keydown', onKey);
+    });
+    window.askPagePrompt = (title, message, placeholder) => new Promise((resolve) => {
+      const modal = document.getElementById('page-modal');
+      const ok = document.getElementById('page-modal-ok');
+      const cancel = document.getElementById('page-modal-cancel');
+      const field = document.getElementById('page-modal-field');
+      const input = document.getElementById('page-modal-input');
+      document.getElementById('page-modal-title').textContent = title;
+      document.getElementById('page-modal-message').textContent = message;
+      ok.textContent = 'Send';
+      cancel.hidden = false;
+      if (field) field.hidden = false;
+      if (input) {
+        input.value = '';
+        input.placeholder = placeholder || '';
+      }
+      modal.hidden = false;
+      if (input) input.focus();
+      const finish = (value) => {
+        modal.hidden = true;
+        if (field) field.hidden = true;
+        ok.onclick = null;
+        cancel.onclick = null;
+        if (input) input.onkeydown = null;
+        document.removeEventListener('keydown', onKey);
+        resolve(value);
+      };
+      const onKey = (event) => { if (event.key === 'Escape') finish(null); };
+      ok.onclick = () => finish(input ? input.value : '');
+      cancel.onclick = () => finish(null);
+      if (input) input.onkeydown = (event) => {
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          finish(input.value);
+        }
+      };
       document.addEventListener('keydown', onKey);
     });
     """ if nav else ""
@@ -1369,6 +1412,9 @@ def _shell(title: str, body: str, script: str, nav: str = "") -> str:
       <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="page-modal-title">
         <h2 id="page-modal-title">Confirm</h2>
         <p id="page-modal-message"></p>
+        <label id="page-modal-field" hidden>Details
+          <input id="page-modal-input" type="text" />
+        </label>
         <div class="modal-actions">
           <button type="button" id="page-modal-cancel" class="secondary">Cancel</button>
           <button type="button" id="page-modal-ok">Confirm</button>
@@ -1415,6 +1461,66 @@ def _shell(title: str, body: str, script: str, nav: str = "") -> str:
     html.sidebar-collapsed .sidebar-head, body.sidebar-collapsed .sidebar-head {{ justify-content:center; padding:0; }}
     html.sidebar-collapsed #sidebar-toggle svg, body.sidebar-collapsed #sidebar-toggle svg {{ transform:rotate(180deg); }}
     body.with-sidebar main {{ width:auto; max-width:none; margin:32px 24px 64px; flex:1; min-width:0; }}
+    body.with-chat main {{ margin-right:16px; }}
+    .workspace-chat {{
+      width:400px; flex-shrink:0; background:var(--panel); border-left:1px solid var(--line);
+      height:100vh; position:sticky; top:0; display:flex; flex-direction:column;
+    }}
+    .workspace-chat-head {{ display:flex; justify-content:space-between; align-items:center; gap:8px; padding:16px; border-bottom:1px solid var(--line); }}
+    .workspace-chat-head h2 {{ margin:0; font-size:16px; }}
+    #chat-toggle {{ background:#1c2740; color:var(--ink); padding:8px; display:inline-flex; align-items:center; justify-content:center; }}
+    #chat-toggle svg {{ transform:rotate(180deg); }}
+    .workspace-chat.chat-collapsed .chat-head-copy {{ display:none; }}
+    .workspace-chat.chat-collapsed .workspace-chat-head {{ justify-content:center; padding:16px 8px; border-bottom:0; }}
+    .workspace-chat.chat-collapsed #chat-toggle svg {{ transform:none; }}
+    .workspace-chat-log {{ flex:1; overflow:auto; padding:8px 0 12px; display:grid; gap:0; align-content:start; background:#1a1d21; }}
+    .chat-line {{ display:grid; grid-template-columns:36px minmax(0, 1fr); gap:8px; max-width:100%; padding:8px 16px; border-radius:0; background:transparent; }}
+    .chat-line:hover {{ background:#222529; }}
+    .chat-line.user {{ background:transparent; }}
+    .chat-avatar {{ width:36px; height:36px; border-radius:4px; display:flex; align-items:center; justify-content:center; font-size:13px; font-weight:700; color:#fff; background:#1264a3; }}
+    .chat-line.user .chat-avatar {{ background:#611f69; }}
+    .chat-body {{ min-width:0; }}
+    .chat-meta {{ display:flex; align-items:baseline; gap:8px; margin-bottom:2px; }}
+    .chat-line .chat-who {{ display:inline; color:#fff; font-size:15px; font-weight:700; margin:0; }}
+    .chat-time {{ color:#ababad; font-size:12px; }}
+    .chat-text, .chat-body > div {{ color:#d1d2d3; font-size:15px; line-height:1.46; white-space:pre-wrap; }}
+    .chat-text a {{ color:var(--teal); font-weight:700; }}
+    .chat-actions, .chat-starters {{ display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }}
+    .chat-actions button {{ border-radius:4px; padding:6px 12px; font-weight:700; }}
+    .chat-actions button.secondary, .chat-starters button, .workspace-chat-head button {{ background:transparent; color:var(--ink); border:1px solid #565856; }}
+    .chat-mode button:not(.secondary) {{ background:#007a5a; color:#fff; border-color:#007a5a; }}
+    .chat-form {{
+      display:grid; gap:10px; margin-top:8px; padding:12px; border:1px solid var(--line);
+      border-radius:8px; background:var(--panel);
+    }}
+    .chat-form .chat-text {{ margin:0; }}
+    .chat-form label, .chat-form fieldset {{ display:grid; gap:6px; margin:0; padding:0; border:0; font-size:13px; color:var(--muted); }}
+    .chat-form legend {{ padding:0; color:var(--muted); font-size:13px; }}
+    .chat-form .chat-check {{ display:flex; align-items:center; gap:8px; color:var(--ink); font-size:14px; }}
+    .chat-form .chat-check input {{ width:auto; margin:0; }}
+    .chat-form input, .chat-form select, .chat-form textarea, .workspace-chat-compose textarea {{
+      width:100%; padding:8px 10px; border-radius:8px; border:1px solid var(--line); background:var(--field); color:var(--ink); font:inherit;
+    }}
+    .chat-form select {{ appearance:none; background-image:linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%); background-position:calc(100% - 16px) 50%, calc(100% - 11px) 50%; background-size:5px 5px, 5px 5px; background-repeat:no-repeat; padding-right:28px; }}
+    .chat-starters-panel {{ display:grid; gap:8px; }}
+    .chat-starters-head {{ display:flex; justify-content:space-between; align-items:center; gap:8px; }}
+    .chat-starters-head span {{ color:var(--muted); font-size:13px; font-weight:700; }}
+    .chat-starters-head button {{ background:#1c2740; color:var(--ink); border:0; padding:6px; display:inline-flex; align-items:center; justify-content:center; }}
+    .chat-starters-panel.starters-minimized .chat-starters {{ display:none; }}
+    .chat-starters-panel.starters-minimized #chat-starters-toggle svg {{ transform:rotate(180deg); }}
+    .workspace-chat-compose {{ display:grid; gap:8px; padding:12px 16px 16px; border-top:1px solid var(--line); }}
+    .workspace-chat-compose textarea {{ min-height:40px; max-height:72px; resize:vertical; }}
+    .workspace-chat.chat-collapsed .workspace-chat-log,
+    .workspace-chat.chat-collapsed .workspace-chat-compose {{ display:none; }}
+    .workspace-chat.chat-collapsed {{ width:72px; }}
+    .chat-empty {{ color:var(--muted); }}
+    html.theme-light .workspace-chat-log {{ background:#fff; }}
+    html.theme-light .chat-line:hover {{ background:#f8f8f8; }}
+    html.theme-light .chat-line .chat-who {{ color:#1d1c1d; }}
+    html.theme-light .chat-time {{ color:#616061; }}
+    html.theme-light .chat-text, html.theme-light .chat-body > div {{ color:#1d1c1d; }}
+    html.theme-light .chat-actions button.secondary, html.theme-light .chat-starters button,
+    html.theme-light .chat-starters-head button, html.theme-light .workspace-chat-head button, html.theme-light #chat-toggle {{ background:#e8eef6; color:var(--ink); }}
     .tabs {{ display:flex; gap:16px; margin:24px 0; }}
     .tabs a {{ color:var(--muted); text-decoration:none; }}
     .tabs a.active {{ color:var(--ink); }}
@@ -1635,6 +1741,37 @@ def _shell(title: str, body: str, script: str, nav: str = "") -> str:
     .legend-swatch {{ width:10px; height:10px; border-radius:999px; display:inline-block; }}
     .table-card {{ margin-top:16px; overflow-x:auto; }}
     .table-card table {{ background:transparent; border:0; border-radius:0; }}
+    .review-list {{ display:grid; gap:16px; margin-top:16px; }}
+    .review-card {{ margin-top:0; }}
+    .review-head h2 {{ margin:0 0 10px; }}
+    .review-meta {{ display:flex; flex-wrap:wrap; gap:8px 12px; align-items:center; margin:0 0 16px; color:var(--muted); }}
+    .review-box {{ display:grid; gap:12px; }}
+    .review-box textarea {{
+      width:100%; min-height:88px; resize:vertical; padding:10px 12px; border-radius:8px;
+      border:1px solid var(--line); background:var(--field); color:var(--ink); font:inherit;
+    }}
+    .review-actions {{ display:flex; flex-wrap:wrap; gap:10px; align-items:center; }}
+    .review-change, .review-reviewed {{ background:#1c2740; color:var(--ink); }}
+    .review-actions button:disabled {{ opacity:.45; cursor:not-allowed; }}
+    .review-open {{ color:var(--teal); font-weight:700; text-decoration:none; background:transparent; padding:0; }}
+    .spec-side {{
+      position:fixed; top:0; right:400px; width:min(720px, calc(100vw - 520px)); height:100vh;
+      background:var(--panel); border-left:1px solid var(--line); z-index:15; overflow:hidden;
+      padding:0; box-shadow:-12px 0 32px rgba(0,0,0,.28); display:flex; flex-direction:column;
+    }}
+    .spec-side[hidden] {{ display:none; }}
+    body.chat-collapsed .spec-side {{ right:72px; width:min(720px, calc(100vw - 160px)); }}
+    .spec-side-head {{ display:flex; justify-content:space-between; align-items:center; gap:12px; margin:0; padding:16px 20px; border-bottom:1px solid var(--line); }}
+    .spec-side-head h2 {{ margin:0; font-size:18px; }}
+    .spec-side-actions {{ display:flex; align-items:center; gap:8px; }}
+    .spec-side-head .secondary, .spec-side-actions a {{ background:#1c2740; color:var(--ink); text-decoration:none; border-radius:8px; padding:8px 12px; font-weight:700; }}
+    .spec-side-actions a[hidden] {{ display:none; }}
+    .spec-side-body, #spec-side-body {{ flex:1; min-height:0; display:flex; flex-direction:column; overflow:auto; }}
+    .spec-side-note {{ margin:16px 20px; }}
+    .spec-prd {{ flex:1 1 auto; width:100%; min-height:0; height:auto; border:0; background:#f3f0e8; }}
+    .spec-side-history {{ flex:0 0 auto; max-height:28vh; overflow:auto; padding:8px 16px 12px; border-top:1px solid var(--line); background:var(--panel); }}
+    .spec-side-history summary {{ cursor:pointer; font-weight:700; }}
+    .spec-side-history .history-tree {{ margin-top:8px; }}
     .share-cell {{ display:flex; align-items:center; gap:10px; }}
     .share-track {{ width:88px; height:8px; border-radius:999px; background:#1c2740; overflow:hidden; }}
     .share-fill {{ height:100%; background:var(--teal); }}
@@ -1645,6 +1782,9 @@ def _shell(title: str, body: str, script: str, nav: str = "") -> str:
       .sidebar-head {{ justify-content:center; padding:0; }}
       .sidebar .tabs a, .sidebar-foot a, .sidebar-foot button {{ justify-content:center; padding:10px; }}
       body.with-sidebar main {{ margin:20px 12px 48px; }}
+      body.with-chat {{ flex-wrap:wrap; }}
+      .workspace-chat {{ width:100%; height:auto; max-height:70vh; position:relative; border-left:0; border-top:1px solid var(--line); }}
+      .spec-side, body.chat-collapsed .spec-side {{ right:0; width:100%; }}
       .filters {{ grid-template-columns:1fr; }}
       .bar-row {{ grid-template-columns:minmax(90px, 120px) 1fr auto; }}
       .kpi-grid {{ grid-template-columns:repeat(2, minmax(0, 1fr)); }}
@@ -1784,7 +1924,8 @@ def _shell(title: str, body: str, script: str, nav: str = "") -> str:
     .modal-card {{ width:min(420px, 100%); background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:20px; }}
     .modal-card h2 {{ margin:0 0 8px; font-size:20px; }}
     .modal-card p {{ margin:0; color:var(--muted); }}
-    .modal-card label {{ margin-top:14px; }}
+    .modal-card label {{ display:grid; gap:6px; margin-top:14px; }}
+    .modal-card input {{ width:100%; padding:8px 10px; border-radius:8px; border:1px solid var(--line); background:var(--field); color:var(--ink); font:inherit; }}
     .modal-actions {{ display:flex; justify-content:flex-end; gap:8px; margin-top:20px; }}
     .modal-actions .secondary {{ background:#1c2740; color:var(--ink); }}
     html.theme-light .sidebar .tabs a.active, html.theme-light .sidebar-foot a.active,
@@ -1811,6 +1952,7 @@ def _shell(title: str, body: str, script: str, nav: str = "") -> str:
   <main>
     {body}
   </main>
+  {aside}
   {modal}
   <script>{form_script}{sidebar_script}{script}</script>
 </body>

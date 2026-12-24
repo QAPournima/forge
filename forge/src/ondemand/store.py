@@ -59,6 +59,7 @@ class Request:
     ai_rows: tuple = ()  # the planned rows an AI-written test covers in this run: {id, title, priority}
     ai_part: int | None = None  # 1 or 2 when a long plan is split into two runs
     auto_mode: str | None = None  # "1" runs the loop without approval; "retest" is the one automatic retest
+    source: str | None = None
 
     @property
     def reply_ts(self) -> str:
@@ -220,9 +221,13 @@ class Store:
                 self.conn.execute(f"ALTER TABLE jobs ADD COLUMN {column} TEXT")
         columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(requests)")}
         for column in ("thread_ts", "tests", "plan_job_id", "plan_note", "plan_ticket", "plan_scenarios", "not_run",
-                       "ai_rows", "ai_part", "auto_mode"):
+                       "ai_rows", "ai_part", "auto_mode", "source"):
             if column not in columns:
                 self.conn.execute(f"ALTER TABLE requests ADD COLUMN {column} TEXT")
+        for table in ("forms", "plans", "specifications", "validate_forms", "developments", "support_cases", "bugs"):
+            table_columns = {row["name"] for row in self.conn.execute(f"PRAGMA table_info({table})")}
+            if table_columns and "source" not in table_columns:
+                self.conn.execute(f"ALTER TABLE {table} ADD COLUMN source TEXT")
         if "card_ts" not in {row["name"] for row in self.conn.execute("PRAGMA table_info(plans)")}:
             self.conn.execute("ALTER TABLE plans ADD COLUMN card_ts TEXT")
         if "closed_at" not in {row["name"] for row in self.conn.execute("PRAGMA table_info(forms)")}:
@@ -238,6 +243,39 @@ class Store:
         self.conn.commit()
         from ondemand.migrate import apply_migrations
         apply_migrations(self.conn)
+        revision_columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(specification_revisions)")}
+        if revision_columns and "proposed_fix" not in revision_columns:
+            self.conn.execute("ALTER TABLE specification_revisions ADD COLUMN proposed_fix TEXT")
+            self.conn.commit()
+        for table in ("requests", "specifications", "developments", "bugs", "support_cases"):
+            table_columns = {row["name"] for row in self.conn.execute(f"PRAGMA table_info({table})")}
+            if table_columns and "requester_name" not in table_columns:
+                self.conn.execute(f"ALTER TABLE {table} ADD COLUMN requester_name TEXT")
+        ide_columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(ide_messages)")}
+        if ide_columns and "blocks" not in ide_columns:
+            self.conn.execute("ALTER TABLE ide_messages ADD COLUMN blocks TEXT")
+        self.conn.commit()
+
+    def _default_tenant_locked(self) -> tuple[int | None, int | None]:
+        org = self.conn.execute("SELECT id FROM organisations WHERE slug = 'default'").fetchone()
+        if org is None:
+            return None, None
+        workspace = self.conn.execute(
+            "SELECT id FROM workspaces WHERE organisation_id = ? AND slug = 'default'",
+            (org["id"],),
+        ).fetchone()
+        return org["id"], None if workspace is None else workspace["id"]
+
+    def _request_tenant_locked(self, request_id: int) -> tuple[int | None, int | None, int | None]:
+        row = self.conn.execute(
+            "SELECT organisation_id, workspace_id, project_id FROM requests WHERE id = ?",
+            (request_id,),
+        ).fetchone()
+        if row is not None and row["organisation_id"] is not None:
+            return row["organisation_id"], row["workspace_id"], row["project_id"]
+        org_id, workspace_id = self._default_tenant_locked()
+        project_id = None if row is None else row["project_id"]
+        return org_id, workspace_id, project_id
 
     def by_form(self, channel: str, message_ts: str) -> Request | None:
         with self._lock:
@@ -286,12 +324,14 @@ class Store:
             ).fetchone()
         return self._request(row) if row else None
 
-    def add_validate_form(self, channel: str, message_ts: str, requester: str, source_ts: str, source_text: str) -> None:
+    def add_validate_form(self, channel: str, message_ts: str, requester: str, source_ts: str, source_text: str,
+                          source: str = "") -> None:
         with self._lock:
+            org_id, workspace_id = self._default_tenant_locked()
             self.conn.execute(
-                "INSERT OR REPLACE INTO validate_forms (slack_channel, message_ts, requester, source_ts, source_text, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (channel, message_ts, requester, source_ts, source_text, _now()),
+                "INSERT OR REPLACE INTO validate_forms (slack_channel, message_ts, requester, source_ts, source_text, created_at, organisation_id, workspace_id, source) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (channel, message_ts, requester, source_ts, source_text, _now(), org_id, workspace_id, source or None),
             )
             self.conn.commit()
 
@@ -311,11 +351,18 @@ class Store:
             ).fetchone()
         return dict(row) if row else None
 
-    def add_form(self, channel: str, message_ts: str, requester: str) -> None:
+    def add_form(self, channel: str, message_ts: str, requester: str, source: str = "") -> None:
         with self._lock:
-            self.conn.execute("INSERT OR REPLACE INTO forms (slack_channel, message_ts, requester, created_at) "
-                              "VALUES (?, ?, ?, ?)", (channel, message_ts, requester, _now()))
+            org_id, workspace_id = self._default_tenant_locked()
+            self.conn.execute("INSERT OR REPLACE INTO forms (slack_channel, message_ts, requester, created_at, organisation_id, workspace_id, source) "
+                              "VALUES (?, ?, ?, ?, ?, ?, ?)", (channel, message_ts, requester, _now(), org_id, workspace_id, source or None))
             self.conn.commit()
+
+    def form_source(self, channel: str, message_ts: str) -> str:
+        with self._lock:
+            row = self.conn.execute("SELECT source FROM forms WHERE slack_channel = ? AND message_ts = ?",
+                                    (channel, message_ts)).fetchone()
+        return str(row["source"] or "") if row else ""
 
     def form_requester(self, channel: str, message_ts: str) -> str | None:
         with self._lock:
@@ -331,10 +378,11 @@ class Store:
             if started:
                 return self._request(started)
             # Forms posted without a requester have no row yet.
-            self.conn.execute("INSERT INTO forms (slack_channel, message_ts, requester, created_at, closed_at) "
-                              "VALUES (?, ?, '', ?, ?) ON CONFLICT DO UPDATE SET closed_at = "
+            org_id, workspace_id = self._default_tenant_locked()
+            self.conn.execute("INSERT INTO forms (slack_channel, message_ts, requester, created_at, closed_at, organisation_id, workspace_id) "
+                              "VALUES (?, ?, '', ?, ?, ?, ?) ON CONFLICT DO UPDATE SET closed_at = "
                               "COALESCE(closed_at, excluded.closed_at)",
-                              (channel, message_ts, _now(), _now()))
+                              (channel, message_ts, _now(), _now(), org_id, workspace_id))
             self.conn.commit()
         return None
 
@@ -358,11 +406,12 @@ class Store:
             self.conn.execute("INSERT OR REPLACE INTO watch_cursor VALUES (?, ?)", (channel, last_seen))
             self.conn.commit()
 
-    def add_plan(self, channel: str, message_ts: str, requester: str, text: str, pipeline_id: int) -> int:
+    def add_plan(self, channel: str, message_ts: str, requester: str, text: str, pipeline_id: int, source: str = "") -> int:
         with self._lock:
+            org_id, workspace_id = self._default_tenant_locked()
             cursor = self.conn.execute("INSERT INTO plans (slack_channel, message_ts, requester, text, pipeline_id,"
-                                       " status, created_at) VALUES (?, ?, ?, ?, ?, 'planning', ?)",
-                                       (channel, message_ts, requester, text, pipeline_id, _now()))
+                                       " status, created_at, organisation_id, workspace_id, source) VALUES (?, ?, ?, ?, ?, 'planning', ?, ?, ?, ?)",
+                                       (channel, message_ts, requester, text, pipeline_id, _now(), org_id, workspace_id, source or None))
             self.conn.commit()
             return cursor.lastrowid
 
@@ -385,9 +434,24 @@ class Store:
             existing = self.conn.execute("SELECT * FROM bugs WHERE request_id = ?", (request_id,)).fetchone()
             if existing:
                 return dict(existing)
+            org_id, workspace_id, project_id = self._request_tenant_locked(request_id)
+            source_row = self.conn.execute(
+                "SELECT source, slack_channel FROM requests WHERE id = ?", (request_id,)
+            ).fetchone()
+            source = ""
+            if source_row is not None:
+                source = str(source_row["source"] or "")
+                channel = str(source_row["slack_channel"] or "")
+                if not source and channel.startswith("WORKSPACE"):
+                    source = "workspace"
+                elif not source and channel == "IDE":
+                    source = "ide"
+                elif not source and channel:
+                    source = "slack"
             cursor = self.conn.execute(
-                "INSERT INTO bugs (request_id, requester, status, created_at) VALUES (?, ?, 'offered', ?)",
-                (request_id, requester, _now()),
+                "INSERT INTO bugs (request_id, requester, status, created_at, organisation_id, workspace_id, project_id, source) "
+                "VALUES (?, ?, 'offered', ?, ?, ?, ?, ?)",
+                (request_id, requester, _now(), org_id, workspace_id, project_id, source or None),
             )
             self.conn.commit()
             row = self.conn.execute("SELECT * FROM bugs WHERE id = ?", (cursor.lastrowid,)).fetchone()
@@ -442,10 +506,12 @@ class Store:
             if limit is not None and (open_statuses or spec_statuses):
                 if self._busy_locked(spec_statuses, open_statuses) >= limit:
                     status = "queued"
+            org_id, workspace_id = self._default_tenant_locked()
             cursor = self.conn.execute(
-                "INSERT INTO developments (requester, slack_channel, thread_ts, ticket, summary, status, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (requester, channel, thread_ts, ticket, summary, status, _now()),
+                "INSERT INTO developments (requester, slack_channel, thread_ts, ticket, summary, status, created_at, organisation_id, workspace_id, source) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (requester, channel, thread_ts, ticket, summary, status, _now(), org_id, workspace_id,
+                 "workspace" if str(channel).startswith("WORKSPACE") else ("ide" if channel == "IDE" else ("slack" if channel else None))),
             )
             self.conn.commit()
             row = self.conn.execute("SELECT * FROM developments WHERE id = ?", (cursor.lastrowid,)).fetchone()
@@ -458,12 +524,13 @@ class Store:
             cursor = self.conn.execute(
                 """INSERT INTO support_cases (
                     requester, slack_channel, thread_ts, problem, account, test_data, steps,
-                    expected, actual, status, public_id, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    expected, actual,                     status, public_id, created_at, organisation_id, workspace_id, source
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     requester, channel, thread_ts, case.get("problem") or "", case.get("account") or "",
                     case.get("test_data") or "", steps, case.get("expected") or "", case.get("actual") or "",
-                    status, public_id, _now(),
+                    status, public_id, _now(), *self._default_tenant_locked(),
+                    "workspace" if str(channel).startswith("WORKSPACE") else ("ide" if channel == "IDE" else ("slack" if channel else None)),
                 ),
             )
             self.conn.commit()
@@ -508,7 +575,7 @@ class Store:
 
     def add_specification(self, requester: str, channel: str, thread_ts: str, brief: str,
                            limit: int | None = None, open_statuses: tuple[str, ...] = (),
-                           status: str = "prd") -> dict | None:
+                           status: str = "prd", source: str = "") -> dict | None:
         with self._lock:
             if limit is not None:
                 marks = ",".join("?" * len(open_statuses))
@@ -518,10 +585,11 @@ class Store:
                 ).fetchone()["n"]
                 if open_count >= limit:
                     return None
+            org_id, workspace_id = self._default_tenant_locked()
             cursor = self.conn.execute(
-                "INSERT INTO specifications (requester, slack_channel, thread_ts, brief, status, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (requester, channel, thread_ts, brief, status, _now()),
+                "INSERT INTO specifications (requester, slack_channel, thread_ts, brief, status, created_at, organisation_id, workspace_id, source) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (requester, channel, thread_ts, brief, status, _now(), org_id, workspace_id, source or None),
             )
             self.conn.commit()
             row = self.conn.execute("SELECT * FROM specifications WHERE id = ?", (cursor.lastrowid,)).fetchone()
@@ -542,11 +610,24 @@ class Store:
             row = self.conn.execute("SELECT * FROM specifications WHERE id = ?", (spec_id,)).fetchone()
         return dict(row) if row else None
 
+    def set_requester_name(self, table: str, row_id: int, name: str) -> None:
+        if table not in {"requests", "specifications", "developments", "bugs", "support_cases"}:
+            return
+        cleaned = (name or "").strip()
+        if not cleaned:
+            return
+        with self._lock:
+            self.conn.execute(
+                f"UPDATE {table} SET requester_name = ? WHERE id = ?",
+                (cleaned, row_id),
+            )
+            self.conn.commit()
+
     def update_specification(self, spec_id: int, **fields) -> None:
         allowed = {
             "status", "mr_url", "seen_ts", "review_ts", "auto_mode",
             "confluence_page_id", "confluence_version", "prd_status", "ticket_queue", "ai_spec", "jira_id",
-            "finished_at", "approver", "approved_at",
+            "finished_at", "approver", "approved_at", "requester_name",
         }
         pairs = [(key, value) for key, value in fields.items() if key in allowed]
         if not pairs:
@@ -568,21 +649,23 @@ class Store:
         requested_by: str = "",
         change_note: str = "",
         approved_by: str = "",
+        proposed_fix: str = "",
         created_at: str = "",
     ) -> None:
         stamp = created_at or datetime.now(timezone.utc).isoformat()
         with self._lock:
             self.conn.execute(
                 """INSERT INTO specification_revisions (
-                    specification_id, version, status, requested_by, change_note, approved_by, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    specification_id, version, status, requested_by, change_note, approved_by, proposed_fix, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(specification_id, version) DO UPDATE SET
                     status = excluded.status,
                     requested_by = CASE WHEN excluded.requested_by != '' THEN excluded.requested_by ELSE specification_revisions.requested_by END,
                     change_note = CASE WHEN excluded.change_note != '' THEN excluded.change_note ELSE specification_revisions.change_note END,
-                    approved_by = CASE WHEN excluded.approved_by != '' THEN excluded.approved_by ELSE specification_revisions.approved_by END
+                    approved_by = CASE WHEN excluded.approved_by != '' THEN excluded.approved_by ELSE specification_revisions.approved_by END,
+                    proposed_fix = CASE WHEN excluded.proposed_fix != '' THEN excluded.proposed_fix ELSE specification_revisions.proposed_fix END
                 """,
-                (specification_id, int(version), status, requested_by, change_note, approved_by, stamp),
+                (specification_id, int(version), status, requested_by, change_note, approved_by, proposed_fix, stamp),
             )
             self.conn.commit()
 
@@ -848,7 +931,7 @@ class Store:
                plan_ticket: str | None = None, plan_scenarios: int | None = None,
                not_run: tuple = (), ai_rows: tuple = (), ai_part: int | None = None,
                jobs: tuple[JobPlan, ...] | None = None, application: str | None = None,
-               team: str | None = None, auto_mode: str | None = None) -> Request | None:
+               team: str | None = None, auto_mode: str | None = None, source: str | None = None) -> Request | None:
         """None when the form was closed, checked under the same lock as close_form."""
         with self._lock:
             existing = self.conn.execute(
@@ -864,14 +947,15 @@ class Store:
             now = _now()
             app_id = application if application in APPLICATIONS else suite.application_id
             team_id = team if team in load_catalog().get("teams", {}) else suite.team_id
+            org_id, workspace_id = self._default_tenant_locked()
             try:
                 self.conn.execute(
                     """INSERT INTO requests (
                         id, public_id, requester, status, team, application, platforms, areas,
                         environment, test_type, slack_channel, form_message_ts, permalink, created_at,
                         thread_ts, tests, plan_job_id, plan_note, plan_ticket, plan_scenarios, not_run,
-                        ai_rows, ai_part, auto_mode
-                    ) VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        ai_rows, ai_part, auto_mode, organisation_id, workspace_id, source
+                    ) VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         next_id, public_id, requester, team_id, app_id,
                         json.dumps([job.platform for job in jobs] if jobs is not None else [suite.platform]),
@@ -880,6 +964,7 @@ class Store:
                         thread_ts, json.dumps(list(tests)), str(plan_job_id) if plan_job_id else None, plan_note,
                         plan_ticket, None if plan_scenarios is None else str(plan_scenarios), json.dumps(list(not_run)),
                         json.dumps(list(ai_rows)), str(ai_part) if ai_part else None, auto_mode,
+                        org_id, workspace_id, source or None,
                     ),
                 )
                 self._insert_jobs_locked(next_id, suite, jobs, now)
@@ -1027,12 +1112,14 @@ class Store:
         self._set_parent_locked(request_id, now)
 
     def _insert_jobs_locked(self, request_id: int, suite, jobs: tuple[JobPlan, ...] | None, now: str) -> None:
+        org_id, workspace_id, project_id = self._request_tenant_locked(request_id)
         if jobs is None:
             self.conn.execute(
                 """INSERT INTO jobs (
-                    request_id, platform, suite_id, pool, status, retry_count, created_at
-                ) VALUES (?, ?, ?, ?, 'queued', 0, ?)""",
-                (request_id, suite.platform, suite.area_id, suite.pool, now),
+                    request_id, platform, suite_id, pool, status, retry_count, created_at,
+                    organisation_id, workspace_id, project_id
+                ) VALUES (?, ?, ?, ?, 'queued', 0, ?, ?, ?, ?)""",
+                (request_id, suite.platform, suite.area_id, suite.pool, now, org_id, workspace_id, project_id),
             )
             return
         for job in jobs:
@@ -1040,16 +1127,19 @@ class Store:
                 self.conn.execute(
                     """INSERT INTO jobs (
                         request_id, platform, suite_id, pool, status, retry_count,
-                        failure_reason, created_at, finished_at
-                    ) VALUES (?, ?, ?, ?, 'skipped', 0, ?, ?, ?)""",
-                    (request_id, job.platform, suite.area_id, job.pool, job.reason, now, now),
+                        failure_reason, created_at, finished_at, organisation_id, workspace_id, project_id
+                    ) VALUES (?, ?, ?, ?, 'skipped', 0, ?, ?, ?, ?, ?, ?)""",
+                    (request_id, job.platform, suite.area_id, job.pool, job.reason, now, now,
+                     org_id, workspace_id, project_id),
                 )
             else:
                 self.conn.execute(
                     """INSERT INTO jobs (
-                        request_id, platform, suite_id, pool, status, retry_count, created_at
-                    ) VALUES (?, ?, ?, ?, ?, 0, ?)""",
-                    (request_id, job.platform, suite.area_id, job.pool, job.status, now),
+                        request_id, platform, suite_id, pool, status, retry_count, created_at,
+                        organisation_id, workspace_id, project_id
+                    ) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?)""",
+                    (request_id, job.platform, suite.area_id, job.pool, job.status, now,
+                     org_id, workspace_id, project_id),
                 )
 
     def _set_parent_locked(self, request_id: int, now: str) -> None:
@@ -1158,6 +1248,7 @@ class Store:
             ai_rows=tuple(json.loads(row["ai_rows"] or "[]")),
             ai_part=int(row["ai_part"]) if row["ai_part"] else None,
             auto_mode=row["auto_mode"] or None,
+            source=row["source"] if "source" in row.keys() else None,
         )
 
     def _job(self, row) -> Job:

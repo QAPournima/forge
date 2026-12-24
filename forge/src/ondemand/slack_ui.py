@@ -503,6 +503,24 @@ def format_result(request, result, pipeline_url: str | None = None, job=None) ->
     return "\n".join(lines)
 
 
+def with_run_links(text: str, public_id: str, public_url: str | None) -> str:
+    """Add the stored test run page and the Quality Center tab to a finished run reply."""
+    value = str(text or "")
+    if f"{public_id} has finished" not in value:
+        return value
+    base = (public_url or "").rstrip("/")
+    run = f"{base}/r/{public_id}" if base else f"/r/{public_id}"
+    quality = f"{base}/workspace/qa" if base else "/workspace/qa"
+    extra = []
+    if f"/r/{public_id}" not in value:
+        extra.append(f"<{run}|Test run>")
+    if "/workspace/qa" not in value:
+        extra.append(f"<{quality}|Quality Center>")
+    if not extra:
+        return value
+    return value.rstrip() + "\n" + " · ".join(extra)
+
+
 def build_following(followed, follower: str, progress_url: str | None) -> list[dict]:
     """Replaces a duplicate form once its person chose to be notified about the existing run."""
     suite = canary_suite()

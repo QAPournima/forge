@@ -1,13 +1,35 @@
 """Session sidebar shows stored details for the signed-in role."""
 
 from datetime import datetime, timezone
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 
 from ondemand.admin import bootstrap_admin, hash_password
 from ondemand.app import create_app
 from ondemand.session_sidebar import render_sidebar, render_session_screen, session_sidebar, write_sidebar_snapshot
-from ondemand.session_tui import PROMPT, SessionScreen, _left_cell, _right_cell, orchestrator_line, wrap_input
+from ondemand.session_tui import (
+    PROMPT,
+    SessionScreen,
+    _left_cell,
+    _right_cell,
+    chat_floor,
+    chat_window,
+    delete_before,
+    input_cursor,
+    insert_at,
+    move_cursor,
+    orchestrator_line,
+    render_chat,
+    format_status,
+    progress_bar,
+    progress_panel,
+    progress_percent,
+    scroll_delta,
+    short_progress,
+    status_only,
+    wrap_input,
+)
 from ondemand.store import Store
 from types import SimpleNamespace
 
@@ -65,6 +87,10 @@ def test_owner_sidebar_shows_usage_mcp_and_agents(tmp_path):
     assert "Owner" in saved
     assert "AI-DLC" in saved
     assert "password" not in saved
+    write_sidebar_snapshot({"signed_in": False, "status": "Idle"}, tmp_path)
+    kept = snapshot.read_text()
+    assert "Owner" in kept
+    assert "AI-DLC" in kept
     assert "Run specify and approve the PRD" not in text
     assert "Permissions" not in text
     assert "Agent models" not in text
@@ -128,6 +154,10 @@ def test_sidebar_api_uses_the_same_role_filter(tmp_path):
     assert "usage" in owner.json()
     assert developer.json()["role"] == "Developer"
     assert "usage" not in developer.json()
+    refreshed = client.post("/api/ide/sidebar", json={"session": "FORGE"})
+    assert refreshed.status_code == 200
+    assert refreshed.json()["signed_in"] is True
+    assert refreshed.json()["role"] == "Developer"
 
 
 def test_wide_terminal_places_the_sidebar_on_the_right():
@@ -176,8 +206,8 @@ def test_session_prompt_stays_near_the_visible_command_area():
     assert "forge ›" in PROMPT
     left = _left_cell(8, "FORGE", 40)
     right = _right_cell(1, "Owner", 40, 12)
-    assert "\033[2K" not in left
-    assert left.endswith("\033[K")
+    assert "\033[2K" in left
+    assert left.startswith("\033[8;1H\033[2K")
     assert "Idle" not in left
     assert "Owner" not in left
     assert "FORGE" not in right
@@ -198,3 +228,99 @@ def test_session_prompt_stays_near_the_visible_command_area():
         }],
     })
     assert line == "Orchestrator · development · Earth · gpt-4.1-mini (fc)"
+    chat = render_chat([
+        {"role": "user", "text": "testing terminal ide"},
+        {"role": "forge", "text": "Specification is ready. Run qualityhub start, or qualityhub start --auto."},
+        {"role": "forge", "text": "qualityhub specify testing terminal ide"},
+        {"role": "forge", "text": "Start this specification"},
+    ], 72)
+    plain = "\n".join(chat)
+    assert "testing terminal ide" in plain
+    assert "FORGE" in plain
+    assert "⚒" in plain
+    user_line = next(row for row in chat if "testing terminal ide" in row)
+    assert user_line.startswith(" ")
+    assert "\033[38;5;81m" in user_line
+    ready = next(row for row in chat if "Specification is ready" in row)
+    assert "\033[38;5;114m" in ready
+    command = next(row for row in chat if "qualityhub specify" in row)
+    assert "\033[38;5;75m" in command
+    from ondemand.session_tui import flow_color
+    assert flow_color("Specification is ready.") == "\033[38;5;114m"
+    assert flow_color("QH-1041 has finished: Failed") == "\033[38;5;203m"
+    assert flow_color("4 of 7 checks failed.") == "\033[38;5;203m"
+    assert flow_color("QH-1043 · running · 1 failed") == "\033[38;5;214m"
+    assert flow_color("1 skipped") == "\033[38;5;214m"
+    assert flow_color("The ticket agent writes the tickets after you approve.") == "\033[38;5;75m"
+    assert flow_color("The checks that failed on Storefront should pass on staging.") == "\033[38;5;75m"
+    assert flow_color("0 failed") == "\033[38;5;75m"
+    assert flow_color("0 skipped") == "\033[38;5;75m"
+    assert flow_color("3 passed · 0 failed · 0 skipped") == "\033[38;5;114m"
+    assert flow_color("Auto mode is on. Learned earlier: 4 of 7 checks failed") == "\033[38;5;214m"
+    assert flow_color("Missing: the failed screenshot and the test source are not in this note.") == "\033[38;5;75m"
+    left = _left_cell(8, "FORGE", 40)
+    assert "Idle" not in left
+    assert "AI-DLC" not in left
+    assert "│" not in left
+    typed, cursor = insert_at("qualityhub", 7, "X")
+    assert typed == "qualityXhub"
+    assert cursor == 8
+    typed, cursor = delete_before(typed, cursor)
+    assert typed == "qualityhub"
+    assert move_cursor("qualityhub", 10, "[D") == 9
+    assert move_cursor("qualityhub", 0, "[C") == 1
+    assert move_cursor("qualityhub", 4, "[H") == 0
+    assert move_cursor("qualityhub", 4, "[F") == 10
+    assert input_cursor("qualityhub", 0, 40)[1] == len("⚒  forge › ")
+    assert status_only("QH-1039 — Running")
+    assert status_only("QH-1041 · running · Search for headphones · 1 passed · 0 failed · 0 skipped · 1 of 2")
+    assert not status_only("Execution started for QH-1039.")
+    assert not status_only("Tests started for QH-1039. Follow live progress: http://127.0.0.1:8010/r/QH-1039")
+    chat = render_chat([
+        {"role": "user", "text": "qualityhub start"},
+        {"role": "forge", "text": "ide-user Execution started for QH-1043. Live progress (http://127.0.0.1:8010/r/QH-1043)"},
+    ], 72)
+    banner = "\n".join(chat)
+    assert "Tests started for QH-1043" in banner
+    assert "\033[1m" in banner
+    assert "━" in banner
+    assert chat_floor(24, 5, 0) == 17
+    assert chat_floor(24, 5, 0, 3) == 14
+    assert format_status("QH-1039 · running · 2 passed · 1 failed") == "QH-1039 · Running · 2 Passed · 1 Failed"
+    assert progress_percent({"done": 4, "total": 5}) == 80
+    assert progress_percent({"done": 1, "total": 0}) is None
+    assert progress_bar(80, 10) == "████████░░"
+    panel = "\n".join(progress_panel([{
+        "public_id": "QH-1044",
+        "status": "running",
+        "counts": {"done": 4, "total": 5, "passed": 2, "failed": 2, "skipped": 0, "step": "Reach checkout and leave before payment"},
+    }], 80))
+    assert "QH-1044 is running" in panel
+    assert "80%" in panel
+    assert "█" in panel
+    assert "Now: Reach checkout and leave before payment" in panel
+    assert short_progress([{"public_id": "QH-1044", "status": "running", "counts": {"done": 4, "total": 5}}]) == "QH-1044 is running · 80%"
+    source = (Path(__file__).resolve().parents[1] / "src" / "ondemand" / "session_tui.py").read_text()
+    assert "\\033[?1049h" not in source
+    assert "\\033[H\\033[2J" in source
+    assert "Left FORGE." in source
+    assert "\\033[3J" in source
+    assert 'f"\\033[1;{chat_bottom}r"' not in source
+    wide = _left_cell(1, "x" * 80, 40)
+    assert "x" * 40 not in wide
+    bubble = render_chat([{"role": "user", "text": "testing"}], 79)
+    drawn = _left_cell(1, next(row for row in bubble if "testing" in row), 80)
+    assert "│ testing │" in drawn
+    assert "…" not in drawn
+    review = "\n".join(render_chat([
+        {"role": "forge", "text": "• PRD page: <http://127.0.0.1:8010/prd/QH-55|open>"},
+        {"role": "forge", "text": "Review this step"},
+    ], 80))
+    assert "Review this step. Specification: http://127.0.0.1:8010/prd/QH-55" in review
+    assert scroll_delta("[A") == 1
+    assert scroll_delta("[B") == -1
+    assert scroll_delta("[<64;10;4M") == 3
+    assert scroll_delta("[<65;10;4M") == -3
+    window, scroll = chat_window([f"line {index}" for index in range(10)], 4, 3)
+    assert window == ["line 3", "line 4", "line 5", "line 6"]
+    assert scroll == 3

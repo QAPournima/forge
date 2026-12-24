@@ -54,6 +54,18 @@ class Validator:
         self.phone = phone if phone is not None else FakePhone(None)
         self.start_run = None  # start_run(plan, result, job, card_ts): set by the service
         self.plan_locally = None  # plan_locally(text) -> result dict, set for the local runner
+        self.run_source = ""
+
+    def _source(self, channel: str) -> str:
+        stored = str(getattr(self, "run_source", "") or "").strip().lower()
+        if stored in {"slack", "ide", "terminal", "workspace"}:
+            return stored
+        text = str(channel or "")
+        if text.startswith("WORKSPACE"):
+            return "workspace"
+        if text and text != "IDE":
+            return "slack"
+        return ""
 
     def start(self, channel: str, message: dict, request_text: str) -> None:
         text = _SLACK_LINK.sub(r"\1", request_text).strip()
@@ -88,7 +100,8 @@ class Validator:
             log.warning("validate %s: pipeline refused %s", message["ts"], exc.status)
             self.slack.reply(channel, message["ts"], f"<@{message['user']}> The plan could not start: GitLab answered {exc.status}.")
             return
-        plan_id = self.store.add_plan(channel, message["ts"], message["user"], plan_text, pipeline["id"])
+        plan_id = self.store.add_plan(channel, message["ts"], message["user"], plan_text, pipeline["id"],
+                                      source=self._source(channel))
         try:  # the plan is saved: a lost reply must not make the watcher start a second pipeline
             ts = self.slack.reply(channel, message["ts"],
                                   f"<@{user}> Planning the tests: AI reads the MRs and tickets. "
@@ -101,14 +114,14 @@ class Validator:
     def _show_form(self, channel: str, message: dict, user: str, text: str) -> None:
         blocks = build_validate_form(text, team=self.suite.team_id, application="auto")
         form_ts = self.slack.post_message(channel, "Run tests", blocks, thread_ts=message["ts"])
-        self.store.add_validate_form(channel, form_ts, user, message["ts"], text)
+        self.store.add_validate_form(channel, form_ts, user, message["ts"], text, source=self._source(channel))
 
     def start_from_form(self, channel: str, user: str, form_ts: str, source_ts: str, text: str,
                         team: str, application: str, jobs, auto: bool | str = False) -> str | None:
         """Start clicked on the validate form. The catalog match and AI rows are planned here."""
         result = sketch(text, team, application, getattr(self, "saved_dir", None))
         prefix = project_for(team) or "QH"
-        plan_id = self.store.add_plan(channel, source_ts, user, text, 0)
+        plan_id = self.store.add_plan(channel, source_ts, user, text, 0, source=self._source(channel))
         try:
             self.slack.reply(channel, source_ts, f"<@{user}> {_plan_line(result, prefix)}")
             self.store.set_plan_card(plan_id, form_ts)
@@ -116,7 +129,7 @@ class Validator:
             log.exception("validate %s: local planning reply not sent", source_ts)
             return "The plan could not be posted."
         plan = {"id": plan_id, "requester": user, "slack_channel": channel, "message_ts": source_ts,
-                "card_ts": form_ts, "auto": auto}
+                "card_ts": form_ts, "auto": auto, "source": self._source(channel)}
         if (result.get("tests") or ai_rules.ai_rows(_scenarios(result))) and self.start_run:
             self.start_run(plan, result, {"id": plan_id, "web_url": ""}, form_ts, jobs=jobs, team=team)
         self.store.finish_plan(plan_id, "done")
@@ -124,7 +137,7 @@ class Validator:
 
     def _start_local(self, channel: str, message: dict, user: str, text: str, plan_text: str) -> None:
         result = self.plan_locally(text)
-        plan_id = self.store.add_plan(channel, message["ts"], user, plan_text, 0)
+        plan_id = self.store.add_plan(channel, message["ts"], user, plan_text, 0, source=self._source(channel))
         try:
             ts = self.slack.reply(
                 channel, message["ts"],

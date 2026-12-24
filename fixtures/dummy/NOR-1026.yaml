@@ -1,0 +1,7 @@
+kind: ticket
+key: NOR-1026
+url: https://jira.example.com/browse/NOR-1026
+summary: Found a likely product bug on QH-1042
+description: >
+  Filed from QH-1042. SHP-16
+tags: [bug]
