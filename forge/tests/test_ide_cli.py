@@ -79,10 +79,13 @@ def test_start_auto_without_a_space_starts_the_specification(tmp_path):
     row = service.store.conn.execute(
         "SELECT status, auto_mode FROM specifications WHERE requester = 'ide-ana'"
     ).fetchone()
-    assert row["status"] == "WAITING_PRD_APPROVAL"
+    assert row["status"] == "testing"
     assert row["auto_mode"] == "1"
     assert "Say qualityhub" not in (started.get("text") or "")
     assert slack.posts == []
+    texts = [item["text"] for item in started.get("messages") or []]
+    assert any("without waiting for approval" in text for text in texts)
+    assert not any("waits for a person to approve" in text for text in texts)
 
 
 def test_review_message_shows_the_specification_link(tmp_path):

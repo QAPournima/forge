@@ -899,7 +899,6 @@
           <ul>
             <li>A navigation catalog lets AI tests open pages by URL.</li>
             <li>Known marketing popups are closed whenever they appear.</li>
-            <li>Rows run on the right test account: WhatsApp rows on the WhatsApp line, and WABA pages only on a multi-WABA company.</li>
             <li>A rule scopes table rows on pages with several tables.</li>
           </ul>
         </article>
@@ -1018,8 +1017,6 @@
             <tr><td>Hosting and an internal URL behind company SSO</td><td>The live page, report and the report link in Jira open only on one laptop. FORGE stops when that laptop is off.</td><td>SRE</td></tr>
             <tr><td>Slack app setup: Socket Mode, Interactivity, bot scopes</td><td>Real Slack buttons and the run form as a Slack modal, including the dev workflow buttons.</td><td>Slack app owner, Slack admin</td></tr>
             <tr><td>Jira bot account</td><td>Bugs are filed under one engineer's name.</td><td>Jira admin</td></tr>
-            <tr><td>Device farm phones, one Android and one iOS</td><td>Mobile tests need a phone plugged into one laptop, and iOS cannot start.</td><td>Mobile team</td></tr>
-            <tr><td>Staging test data</td><td>A multi-WABA company we may use, and an agent set to another language. Those rows always end as Skipped: data limit.</td><td>Needs an owner</td></tr>
           </tbody>
         </table>
       </div>
@@ -1044,7 +1041,6 @@
             <tr><td>Secret store for the Slack bot token, Slack app-level token, git token and link-signing secret</td><td>No secrets in a local env file. Signed Cancel and Close links keep working after a move.</td><td>SRE</td></tr>
             <tr><td>Jira bot account and API token, allowed to create bugs and links in each team's project (for example QH)</td><td>FORGE files the bug as the bot, not as a person. Today the proof of concept uses one engineer's own token, so every bug shows that engineer as reporter.</td><td>Jira admin</td></tr>
             <tr><td>GitHub project access for the canary project only</td><td>Start and read CI pipelines from the hosted service.</td><td>Project maintainer</td></tr>
-            <tr><td>Two dedicated devices in the device farm for native mobile: one Android, one iOS</td><td>All mobile tests run on these two devices, instead of a phone plugged into one laptop.</td><td>Mobile team</td></tr>
           </tbody>
         </table>
       </div>

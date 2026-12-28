@@ -1,0 +1,7 @@
+kind: ticket
+key: NOR-1047
+url: https://jira.example.com/browse/NOR-1047
+summary: Found a likely product bug on QH-1089
+description: >
+  Filed from QH-1089. NOR-1042
+tags: [bug]

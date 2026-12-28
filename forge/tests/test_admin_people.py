@@ -564,9 +564,10 @@ def test_workspace_and_project_can_be_edited_disabled_and_removed(tmp_path):
     page = client.get("/admin/workspaces")
     assert "data-edit-${kind}" in page.text
     assert "data-remove-${kind}" in page.text
-    assert "data-toggle-${kind}" in page.text
-    assert "Remove this workspace?" in page.text
+    assert "data-disable-${kind}" in page.text
+    assert "data-toggle-${kind}" not in page.text
+    assert "Delete this workspace?" in page.text
     assert "Disable this project?" in page.text
     assert 'id="create-workspace" disabled' in page.text
     assert 'id="create-project" disabled' in page.text
-    assert "Edit" in page.text
+    assert "M9 3h6l1 2h4v2H4V5h4l1-2z" in page.text

@@ -4,7 +4,7 @@ Open-source agentic engineering platform. From idea to production-ready software
 
 FORGE turns a requirement into a PRD, tickets, a pull request, QA, a bug fix, and a retest. The Slack commands stay `qualityhub`, `qualityhub validate`, `qualityhub develop`, and `qualityhub specify`.
 
-Portfolio: [qapournima.github.io/forge](https://qapournima.github.io/forge/)
+This repository is private. The FORGE system specification page is kept outside this repo so it can be shared. It belongs to FORGE and describes this repository.
 
 Start a test run from chat. Ask for a ticket or a pull request and FORGE reads that tracker and that Git host, matches the catalog, and runs the tests.
 

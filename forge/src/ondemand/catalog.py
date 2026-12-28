@@ -36,6 +36,34 @@ def agent_limit(env: dict | None = None) -> int:
     if value < 1:
         return 1
     return min(value, AGENT_LIMIT_MAX)
+
+
+STAGE_WORKER_ENV = {
+    "requirements": "FORGE_REQUIREMENTS_WORKERS",
+    "planning": "FORGE_PLANNING_WORKERS",
+    "development": "FORGE_DEVELOPMENT_WORKERS",
+    "review": "FORGE_REVIEW_WORKERS",
+    "qa": "FORGE_QA_WORKERS",
+    "reporting": "FORGE_REPORTING_WORKERS",
+}
+
+
+def stage_workers(stage: str, env: dict | None = None) -> int:
+    """How many tasks one planet agent can run at once. QA defaults to the QA pool."""
+    source = os.environ if env is None else env
+    key = STAGE_WORKER_ENV.get(stage, "")
+    raw = str(source.get(key, "")).strip() if key else ""
+    if raw:
+        try:
+            value = int(raw)
+        except ValueError:
+            value = 1
+        if value < 1:
+            return 1
+        return min(value, AGENT_LIMIT_MAX)
+    if stage == "qa":
+        return QA_POOL_LIMIT
+    return agent_limit(source)
 # Two transient failures are requeued. The third fails the request.
 MAX_TRANSIENT_FAILURES = 2
 

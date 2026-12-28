@@ -364,6 +364,21 @@ class Store:
                                     (channel, message_ts)).fetchone()
         return str(row["source"] or "") if row else ""
 
+    def form_channel(self, message_ts: str) -> str | None:
+        with self._lock:
+            for table, column in (
+                ("forms", "message_ts"),
+                ("validate_forms", "message_ts"),
+                ("requests", "form_message_ts"),
+            ):
+                row = self.conn.execute(
+                    f"SELECT slack_channel FROM {table} WHERE {column} = ? ORDER BY rowid DESC LIMIT 1",
+                    (message_ts,),
+                ).fetchone()
+                if row and row["slack_channel"]:
+                    return row["slack_channel"]
+        return None
+
     def form_requester(self, channel: str, message_ts: str) -> str | None:
         with self._lock:
             row = self.conn.execute("SELECT requester FROM forms WHERE slack_channel = ? AND message_ts = ?",
@@ -745,6 +760,17 @@ class Store:
                 f"SELECT COUNT(*) AS n FROM specifications WHERE status IN ({marks})",
                 spec_statuses,
             ).fetchone()["n"]
+            extra = tuple(
+                status for status in ("tickets", "code", "offer_qa")
+                if status not in spec_statuses
+            )
+            if extra:
+                extra_marks = ",".join("?" * len(extra))
+                total += self.conn.execute(
+                    f"""SELECT COUNT(*) AS n FROM specifications
+                        WHERE auto_mode = '1' AND status IN ({extra_marks})""",
+                    extra,
+                ).fetchone()["n"]
         if dev_statuses:
             marks = ",".join("?" * len(dev_statuses))
             total += self.conn.execute(
@@ -1268,3 +1294,102 @@ class Store:
             report_url=row["report_url"],
             cancel_requested_at=row["cancel_requested_at"],
         )
+
+    def add_stage_task(self, request_kind: str, request_id: int, public_id: str, stage: str,
+                       auto_mode: str | None = None, priority: int = 0,
+                       organisation_id: int | None = None, workspace_id: int | None = None) -> dict:
+        """Queue one stage task unless that request already has this stage open."""
+        with self._lock:
+            existing = self.conn.execute(
+                """SELECT * FROM stage_tasks
+                   WHERE request_kind = ? AND request_id = ? AND stage = ?
+                     AND status IN ('queued', 'running', 'waiting')
+                   ORDER BY id DESC LIMIT 1""",
+                (request_kind, request_id, stage),
+            ).fetchone()
+            if existing:
+                return dict(existing)
+            if organisation_id is None or workspace_id is None:
+                organisation_id, workspace_id = self._default_tenant_locked()
+            cursor = self.conn.execute(
+                """INSERT INTO stage_tasks (
+                    request_kind, request_id, public_id, stage, status, priority, auto_mode,
+                    created_at, organisation_id, workspace_id
+                ) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)""",
+                (request_kind, request_id, public_id, stage, int(priority), auto_mode,
+                 _now(), organisation_id, workspace_id),
+            )
+            self.conn.commit()
+            row = self.conn.execute("SELECT * FROM stage_tasks WHERE id = ?", (cursor.lastrowid,)).fetchone()
+        return dict(row)
+
+    def claim_stage_task(self, stage: str, limit: int) -> dict | None:
+        """Take the next eligible task for this stage when a worker is free."""
+        with self._lock:
+            self.conn.execute("BEGIN IMMEDIATE")
+            running = self.conn.execute(
+                "SELECT COUNT(*) AS n FROM stage_tasks WHERE stage = ? AND status = 'running'",
+                (stage,),
+            ).fetchone()["n"]
+            if int(running) >= limit:
+                self.conn.commit()
+                return None
+            row = self.conn.execute(
+                """SELECT * FROM stage_tasks
+                   WHERE stage = ? AND status = 'queued'
+                   ORDER BY priority DESC, id ASC LIMIT 1""",
+                (stage,),
+            ).fetchone()
+            if row is None:
+                self.conn.commit()
+                return None
+            now = _now()
+            self.conn.execute(
+                "UPDATE stage_tasks SET status = 'running', started_at = ? WHERE id = ? AND status = 'queued'",
+                (now, row["id"]),
+            )
+            self.conn.commit()
+            updated = self.conn.execute("SELECT * FROM stage_tasks WHERE id = ?", (row["id"],)).fetchone()
+        return dict(updated) if updated else None
+
+    def update_stage_task(self, task_id: int, **fields) -> None:
+        allowed = {"status", "error", "started_at", "finished_at", "auto_mode", "retry_count"}
+        pairs = [(key, value) for key, value in fields.items() if key in allowed]
+        if not pairs:
+            return
+        sql = ", ".join(f"{key} = ?" for key, _value in pairs)
+        with self._lock:
+            self.conn.execute(
+                f"UPDATE stage_tasks SET {sql} WHERE id = ?",
+                [value for _key, value in pairs] + [task_id],
+            )
+            self.conn.commit()
+
+    def stage_tasks_for(self, request_kind: str, request_id: int) -> list[dict]:
+        with self._lock:
+            rows = self.conn.execute(
+                """SELECT * FROM stage_tasks
+                   WHERE request_kind = ? AND request_id = ? ORDER BY id""",
+                (request_kind, request_id),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def recover_stage_tasks(self) -> int:
+        """A worker that stopped mid-stage puts that task back on its queue."""
+        with self._lock:
+            updated = self.conn.execute(
+                """UPDATE stage_tasks SET status = 'queued', started_at = NULL
+                   WHERE status = 'running'"""
+            )
+            self.conn.commit()
+        return int(updated.rowcount)
+
+    def stage_queue_rows(self, stage: str, statuses: tuple[str, ...], limit: int = 12) -> list[dict]:
+        marks = ",".join("?" for _ in statuses)
+        with self._lock:
+            rows = self.conn.execute(
+                f"""SELECT * FROM stage_tasks WHERE stage = ? AND status IN ({marks})
+                    ORDER BY priority DESC, id ASC LIMIT ?""",
+                (stage, *statuses, int(limit)),
+            ).fetchall()
+        return [dict(row) for row in rows]

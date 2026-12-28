@@ -64,6 +64,60 @@ def test_first_watch_ignores_older_messages(tmp_path):
     assert slack.posts == []
 
 
+class MultiChannelSlack(ChannelSlack):
+    def __init__(self):
+        super().__init__()
+        self.channels = ["C_OTHER"]
+
+    def member_channels(self):
+        return list(self.channels)
+
+    def history(self, channel, oldest):
+        return [
+            message for message in self.inbox
+            if message.get("channel", REVIEW_CHANNEL_ID) == channel and float(message["ts"]) > float(oldest)
+        ]
+
+    def add_reaction(self, channel, ts, name):
+        self.reactions.append((channel, ts, name))
+
+
+def test_keyword_in_another_channel_posts_a_form_there(tmp_path):
+    slack = MultiChannelSlack()
+    svc, _, _ = service(tmp_path, slack=slack)
+    svc.watch_channel()
+    svc._last_seen = "100.000000"
+    svc.store.set_watch_cursor("C_OTHER", "100.000000")
+    slack.inbox = [{"ts": "101.000001", "user": "U_ANA", "text": "qualityhub", "channel": "C_OTHER"}]
+    svc.watch_channel()
+    forms = [post for post in slack.posts if "Please configure" in post["text"]]
+    assert len(forms) == 1
+    assert forms[0]["channel"] == "C_OTHER"
+    assert svc.store.form_channel(forms[0]["ts"]) == "C_OTHER"
+    assert slack.reactions == [("C_OTHER", "101.000001", "eyes")]
+
+
+def test_run_from_another_slack_channel_is_accepted(tmp_path):
+    svc, gitlab, slack = service(tmp_path)
+    form_ts = svc.post_form(requester="U_ANA", channel="C_OTHER")
+    assert svc.store.form_channel(form_ts) == "C_OTHER"
+    result = svc.run_from_form("U_ANA", "C_OTHER", form_ts, {
+        "team": "messaging",
+        "application": "storefront",
+        "platforms": ["web"],
+        "environment": "staging",
+        "test_type": "full-messaging",
+    })
+    assert result.error is None
+    assert result.public_id == "QH-1001"
+    assert gitlab.created
+    assert slack.posts[0]["channel"] == "C_OTHER"
+    secret = "run-secret"
+    client = TestClient(create_app(svc, signing_secret="s", run_secret=secret, requester_id="U_ENV"))
+    opened = client.get(f"/run?ts={form_ts}&key={run_key_for(secret, form_ts)}")
+    assert opened.status_code == 200
+
+
 def test_run_link_uses_the_person_who_asked_for_the_form(tmp_path):
     svc, gitlab, slack = watching(tmp_path)
     slack.inbox = [{"ts": "101.000001", "user": "U_ANA", "text": "qualityhub"}]

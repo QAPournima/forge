@@ -9,8 +9,17 @@ from fastapi.responses import HTMLResponse, JSONResponse
 
 from ondemand.access import can_access_ai, has_permission
 from ondemand.admin import _audit, _require_user, _session_user
-from ondemand.llm_providers import AGENT_ROUTES, ProviderError, fallback_models, resolve_byollm, validate_provider
+from ondemand.llm_providers import AGENT_ROUTES, ProviderError, effective_route, fallback_models, resolve_byollm, validate_provider
 from ondemand.secrets_store import CredentialError, decrypt_secret, encrypt_secret, fingerprint
+
+PLANET_NAMES = {
+    "requirements": "Mercury",
+    "planning": "Venus",
+    "development": "Earth",
+    "review": "Mars",
+    "qa": "Jupiter",
+    "reporting": "Saturn",
+}
 
 
 def _now() -> str:
@@ -81,6 +90,8 @@ def mount_providers(app: FastAPI, store) -> None:
                 "SELECT agent_key, provider_id, model_id, fallback_provider_id FROM model_routes WHERE organisation_id = ?",
                 (user["organisation_id"],),
             ).fetchall()
+            route_order = {key: index for index, (key, _purpose) in enumerate(AGENT_ROUTES)}
+            routes = sorted(routes, key=lambda row: route_order.get(row["agent_key"], len(route_order)))
             route_providers = store.conn.execute(
                 """SELECT agent_key, provider_id FROM model_route_providers
                    WHERE organisation_id = ? ORDER BY agent_key, position, provider_id""",
@@ -116,46 +127,66 @@ def mount_providers(app: FastAPI, store) -> None:
                    ORDER BY m.id""",
                 (user["organisation_id"],),
             ).fetchall()
-        models_by_provider = {}
-        for row in model_rows:
-            models_by_provider.setdefault(row["provider_id"], []).append(
-                {"id": row["model_id"], "label": row["label"] or row["model_id"]}
-            )
-        grouped = {}
-        for row in route_providers:
-            grouped.setdefault(row["agent_key"], []).append(row["provider_id"])
-        grouped_models = {}
-        for row in route_models:
-            grouped_models.setdefault(row["agent_key"], []).append(
-                {"id": row["model_id"], "provider_id": row["provider_id"]}
-            )
-        enabled_ids = {row["id"] for row in rows if row["enabled"]}
-        route_payload = []
-        for row in routes:
-            item = dict(row)
-            assigned = grouped.get(row["agent_key"]) or (
-                [row["provider_id"]] if row["provider_id"] else []
-            )
-            item["provider_ids"] = [provider_id for provider_id in assigned if provider_id in enabled_ids]
-            assigned_models = grouped_models.get(row["agent_key"]) or (
-                [{"id": row["model_id"], "provider_id": row["provider_id"]}] if row["model_id"] else []
-            )
-            item["model_ids"] = [
-                model["id"]
-                for model in assigned_models
-                if model["provider_id"] is None or model["provider_id"] in item["provider_ids"]
-            ]
-            if not item["provider_ids"]:
-                item["model_ids"] = []
-            route_payload.append(item)
-        providers = []
-        for row in rows:
-            item = _public_provider(row)
-            stored = models_by_provider.get(row["id"]) or []
-            item["models"] = stored or [
-                {"id": model_id, "label": model_id} for model_id in fallback_models(row["kind"])
-            ]
-            providers.append(item)
+            names = {
+                saved["agent_key"]: saved["display_name"]
+                for saved in store.conn.execute(
+                    "SELECT agent_key, display_name FROM agent_names WHERE organisation_id = ?",
+                    (user["organisation_id"],),
+                )
+            }
+            models_by_provider = {}
+            for row in model_rows:
+                models_by_provider.setdefault(row["provider_id"], []).append(
+                    {"id": row["model_id"], "label": row["label"] or row["model_id"]}
+                )
+            grouped = {}
+            for row in route_providers:
+                grouped.setdefault(row["agent_key"], []).append(row["provider_id"])
+            grouped_models = {}
+            for row in route_models:
+                grouped_models.setdefault(row["agent_key"], []).append(
+                    {"id": row["model_id"], "provider_id": row["provider_id"]}
+                )
+            enabled_ids = {row["id"] for row in rows if row["enabled"]}
+            route_payload = []
+            for row in routes:
+                item = dict(row)
+                assigned = grouped.get(row["agent_key"]) or (
+                    [row["provider_id"]] if row["provider_id"] else []
+                )
+                item["provider_ids"] = [provider_id for provider_id in assigned if provider_id in enabled_ids]
+                assigned_models = grouped_models.get(row["agent_key"]) or (
+                    [{"id": row["model_id"], "provider_id": row["provider_id"]}] if row["model_id"] else []
+                )
+                item["model_ids"] = [
+                    model["id"]
+                    for model in assigned_models
+                    if model["provider_id"] is None or model["provider_id"] in item["provider_ids"]
+                ]
+                if not item["provider_ids"]:
+                    item["model_ids"] = []
+                planet = PLANET_NAMES.get(row["agent_key"], row["agent_key"])
+                custom = names.get(row["agent_key"]) or ""
+                effective = effective_route(store.conn, user["organisation_id"], row["agent_key"])
+                item["planet_name"] = planet
+                item["custom_name"] = custom
+                item["display_name"] = custom or planet
+                item["effective_provider_id"] = effective["provider_id"]
+                item["effective_provider_name"] = effective["provider_name"]
+                item["effective_model_id"] = effective["model_id"]
+                item["llm_source"] = effective["source"]
+                if not item["provider_ids"] and effective["provider_id"]:
+                    item["provider_ids"] = [effective["provider_id"]]
+                    item["model_ids"] = [effective["model_id"]] if effective["model_id"] else []
+                route_payload.append(item)
+            providers = []
+            for row in rows:
+                item = _public_provider(row)
+                stored = models_by_provider.get(row["id"]) or []
+                item["models"] = stored or [
+                    {"id": model_id, "label": model_id} for model_id in fallback_models(row["kind"])
+                ]
+                providers.append(item)
         usage_by_provider = {}
         for row in usage_rows:
             bucket = usage_by_provider.setdefault(row["provider_id"], {"calls": 0, "tokens": 0, "modules": {}})
@@ -298,6 +329,88 @@ def mount_providers(app: FastAPI, store) -> None:
     def enable_provider(provider_id: int, request: Request):
         return _update_provider_flag(store, request, provider_id, "enable")
 
+    @app.post("/api/admin/providers/{provider_id}")
+    async def update_provider(provider_id: int, request: Request):
+        user, error = _require_user(store, request)
+        if error:
+            return error
+        denied = _need(store, user, "manage_ai_providers")
+        if denied:
+            return denied
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse({"error": "Send the provider as JSON."}, status_code=400)
+        kind = str(body.get("kind") or "").strip()
+        name = str(body.get("name") or "").strip()
+        api_key = str(body.get("api_key") or "")
+        base_url = str(body.get("base_url") or "").strip() or None
+        if kind not in {"openai", "anthropic", "gemini", "openai_compatible", "local"}:
+            return JSONResponse({"error": "That provider kind is not supported."}, status_code=400)
+        if not name:
+            return JSONResponse({"error": "A provider name is required."}, status_code=400)
+        with store._lock:
+            row = store.conn.execute(
+                "SELECT * FROM ai_providers WHERE id = ? AND organisation_id = ?",
+                (provider_id, user["organisation_id"]),
+            ).fetchone()
+        if row is None:
+            return JSONResponse({"error": "No such provider."}, status_code=404)
+        credential_id = row["credential_id"]
+        changed_secret = bool(api_key)
+        if changed_secret:
+            try:
+                ciphertext = encrypt_secret(api_key)
+            except CredentialError as exc:
+                return JSONResponse({"error": str(exc)}, status_code=400)
+            with store._lock:
+                store.conn.execute(
+                    """INSERT INTO credentials (organisation_id, ciphertext, fingerprint, created_at)
+                       VALUES (?, ?, ?, ?)""",
+                    (user["organisation_id"], ciphertext, fingerprint(api_key), _now()),
+                )
+                credential_id = store.conn.execute("SELECT last_insert_rowid() AS id").fetchone()["id"]
+        reset_check = changed_secret or kind != row["kind"] or (base_url or "") != (row["base_url"] or "")
+        with store._lock:
+            store.conn.execute(
+                """UPDATE ai_providers
+                   SET kind = ?, name = ?, base_url = ?, credential_id = ?,
+                       last_validated_at = CASE WHEN ? THEN NULL ELSE last_validated_at END,
+                       last_error = CASE WHEN ? THEN NULL ELSE last_error END
+                   WHERE id = ?""",
+                (kind, name, base_url, credential_id, 1 if reset_check else 0, 1 if reset_check else 0, provider_id),
+            )
+            if reset_check:
+                store.conn.execute("DELETE FROM ai_models WHERE provider_id = ?", (provider_id,))
+            _audit(store, user["organisation_id"], user["user_id"], "provider_updated", name, kind)
+            store.conn.commit()
+        return {"ok": True, "id": provider_id}
+
+    @app.post("/api/admin/providers/{provider_id}/delete")
+    def delete_provider(provider_id: int, request: Request):
+        user, error = _require_user(store, request)
+        if error:
+            return error
+        denied = _need(store, user, "manage_ai_providers")
+        if denied:
+            return denied
+        with store._lock:
+            row = store.conn.execute(
+                "SELECT id, name FROM ai_providers WHERE id = ? AND organisation_id = ?",
+                (provider_id, user["organisation_id"]),
+            ).fetchone()
+            if row is None:
+                return JSONResponse({"error": "No such provider."}, status_code=404)
+            _drop_provider_from_routes(store, user["organisation_id"], provider_id)
+            store.conn.execute("DELETE FROM ai_models WHERE provider_id = ?", (provider_id,))
+            store.conn.execute(
+                "DELETE FROM ai_providers WHERE id = ? AND organisation_id = ?",
+                (provider_id, user["organisation_id"]),
+            )
+            _audit(store, user["organisation_id"], user["user_id"], "provider_deleted", row["name"])
+            store.conn.commit()
+        return {"ok": True}
+
     @app.post("/api/admin/providers/{provider_id}/fallback")
     async def set_fallback(provider_id: int, request: Request):
         user, error = _require_user(store, request)
@@ -327,52 +440,80 @@ def mount_providers(app: FastAPI, store) -> None:
         if denied:
             return denied
         body = await request.json()
-        provider_ids = _route_provider_ids(body)
-        model_choices = _route_models(body)
+        update_route = any(
+            key in body
+            for key in ("provider_ids", "provider_id", "models", "model_ids", "model_id", "fallback_provider_id")
+        )
+        name = None
+        if "display_name" in body:
+            from ondemand.workspace import _clean_agent_name
+            try:
+                name = _clean_agent_name(body.get("display_name"))
+            except ValueError as invalid:
+                return JSONResponse({"error": str(invalid)}, status_code=400)
+        provider_ids = _route_provider_ids(body) if update_route else []
+        model_choices = _route_models(body) if update_route else []
         with store._lock:
-            for provider_id in provider_ids:
-                found = store.conn.execute(
-                    "SELECT id FROM ai_providers WHERE id = ? AND organisation_id = ?",
-                    (provider_id, user["organisation_id"]),
-                ).fetchone()
-                if found is None:
-                    return JSONResponse({"error": "No such provider."}, status_code=404)
-            primary = provider_ids[0] if provider_ids else None
-            fallback = provider_ids[1] if len(provider_ids) > 1 else body.get("fallback_provider_id")
-            primary_model = model_choices[0]["id"] if model_choices else None
-            store.conn.execute(
-                """INSERT INTO model_routes (organisation_id, agent_key, provider_id, model_id, fallback_provider_id)
-                   VALUES (?, ?, ?, ?, ?)
-                   ON CONFLICT(organisation_id, agent_key) DO UPDATE SET
-                     provider_id = excluded.provider_id,
-                     model_id = excluded.model_id,
-                     fallback_provider_id = excluded.fallback_provider_id""",
-                (
-                    user["organisation_id"], agent_key, primary,
-                    primary_model, fallback,
-                ),
-            )
-            store.conn.execute(
-                "DELETE FROM model_route_providers WHERE organisation_id = ? AND agent_key = ?",
-                (user["organisation_id"], agent_key),
-            )
-            for position, provider_id in enumerate(provider_ids):
+            if update_route:
+                for provider_id in provider_ids:
+                    found = store.conn.execute(
+                        "SELECT id FROM ai_providers WHERE id = ? AND organisation_id = ?",
+                        (provider_id, user["organisation_id"]),
+                    ).fetchone()
+                    if found is None:
+                        return JSONResponse({"error": "No such provider."}, status_code=404)
+                primary = provider_ids[0] if provider_ids else None
+                fallback = provider_ids[1] if len(provider_ids) > 1 else body.get("fallback_provider_id")
+                primary_model = model_choices[0]["id"] if model_choices else None
                 store.conn.execute(
-                    """INSERT INTO model_route_providers (organisation_id, agent_key, provider_id, position)
-                       VALUES (?, ?, ?, ?)""",
-                    (user["organisation_id"], agent_key, provider_id, position),
+                    """INSERT INTO model_routes (organisation_id, agent_key, provider_id, model_id, fallback_provider_id)
+                       VALUES (?, ?, ?, ?, ?)
+                       ON CONFLICT(organisation_id, agent_key) DO UPDATE SET
+                         provider_id = excluded.provider_id,
+                         model_id = excluded.model_id,
+                         fallback_provider_id = excluded.fallback_provider_id""",
+                    (
+                        user["organisation_id"], agent_key, primary,
+                        primary_model, fallback,
+                    ),
                 )
-            store.conn.execute(
-                "DELETE FROM model_route_models WHERE organisation_id = ? AND agent_key = ?",
-                (user["organisation_id"], agent_key),
-            )
-            for position, model in enumerate(model_choices):
                 store.conn.execute(
-                    """INSERT INTO model_route_models (organisation_id, agent_key, model_id, provider_id, position)
-                       VALUES (?, ?, ?, ?, ?)""",
-                    (user["organisation_id"], agent_key, model["id"], model["provider_id"], position),
+                    "DELETE FROM model_route_providers WHERE organisation_id = ? AND agent_key = ?",
+                    (user["organisation_id"], agent_key),
                 )
-            _audit(store, user["organisation_id"], user["user_id"], "model_route_set", agent_key)
+                for position, provider_id in enumerate(provider_ids):
+                    store.conn.execute(
+                        """INSERT INTO model_route_providers (organisation_id, agent_key, provider_id, position)
+                           VALUES (?, ?, ?, ?)""",
+                        (user["organisation_id"], agent_key, provider_id, position),
+                    )
+                store.conn.execute(
+                    "DELETE FROM model_route_models WHERE organisation_id = ? AND agent_key = ?",
+                    (user["organisation_id"], agent_key),
+                )
+                for position, model in enumerate(model_choices):
+                    store.conn.execute(
+                        """INSERT INTO model_route_models (organisation_id, agent_key, model_id, provider_id, position)
+                           VALUES (?, ?, ?, ?, ?)""",
+                        (user["organisation_id"], agent_key, model["id"], model["provider_id"], position),
+                    )
+                _audit(store, user["organisation_id"], user["user_id"], "model_route_set", agent_key)
+            if "display_name" in body:
+                now = datetime.now(timezone.utc).isoformat()
+                if name:
+                    store.conn.execute(
+                        """INSERT INTO agent_names (organisation_id, agent_key, display_name, updated_at)
+                           VALUES (?, ?, ?, ?)
+                           ON CONFLICT(organisation_id, agent_key) DO UPDATE SET
+                             display_name = excluded.display_name, updated_at = excluded.updated_at""",
+                        (user["organisation_id"], agent_key, name, now),
+                    )
+                else:
+                    store.conn.execute(
+                        "DELETE FROM agent_names WHERE organisation_id = ? AND agent_key = ?",
+                        (user["organisation_id"], agent_key),
+                    )
+                _audit(store, user["organisation_id"], user["user_id"], "agent_names_set", agent_key, name)
             store.conn.commit()
         return {"ok": True, "provider_ids": provider_ids, "model_ids": [model["id"] for model in model_choices]}
 
@@ -548,20 +689,22 @@ def _providers_body() -> str:
     return """
     <header class="top"><div><p class="kicker">FORGE Admin control centre</p><h1>AI providers</h1></div>
     </header>
-    <p class="muted">Customer keys are encrypted at rest. FORGE does not use its own key when a customer provider is configured. Estimated cost is not a bill.</p>
+    <p class="muted">Customer keys are encrypted when saved. FORGE does not use its own key when a customer provider is configured. Estimated cost is not a bill.</p>
     <form id="provider" class="filters" novalidate>
-      <h2>Add LLM</h2>
+      <h2 id="provider-form-title">Add LLM</h2>
       <div id="provider-rows"></div>
+      <p class="muted">The API key is encrypted when it is saved. The page shows Encrypted and a fingerprint. The key itself is never shown again.</p>
       <p id="provider-error" class="form-error" hidden></p>
       <button type="submit" id="save-providers" disabled>Add provider</button>
+      <button type="button" class="text-action" id="cancel-provider-edit" hidden>Cancel</button>
     </form>
     <p id="status" class="muted">Loading providers…</p>
     <section><h2>Providers</h2>
-      <table><thead><tr><th>Name</th><th>Kind</th><th>Key</th><th>Status</th><th></th></tr></thead><tbody id="providers"></tbody></table>
+      <table><thead><tr><th>Name</th><th>Kind</th><th>Encrypted key</th><th>Status</th><th></th></tr></thead><tbody id="providers"></tbody></table>
     </section>
-    <section><h2>Model routes</h2>
-      <p class="muted">Select one or more providers for each agent, then choose one or more models.</p>
-      <table class="route-table"><thead><tr><th>Agent</th><th>Providers</th><th>Model</th></tr></thead><tbody id="routes"></tbody></table>
+    <section><h2>Agents</h2>
+      <p class="muted">Each agent uses the default LLM and planet name until you save a different name, provider, or model. The name is only a label. The provider and model choose which LLM performs that task.</p>
+      <table class="route-table"><thead><tr><th>Task</th><th>Agent name</th><th>Providers</th><th>Model</th></tr></thead><tbody id="routes"></tbody></table>
     </section>
     <section><h2>BYOLLM usage</h2>
       <p id="usage" class="muted"></p>
@@ -583,6 +726,9 @@ def _providers_script() -> str:
     }
     let providerState = [];
     let savedRoutes = {};
+    let editingProvider = null;
+    const pencilIcon = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 20h4l10.5-10.5-4-4L4 16v4z"/><path d="m13.5 6.5 4 4"/></svg>';
+    const trashIcon = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M9 3h6l1 2h4v2H4V5h4l1-2zm1 6h2v9h-2V9zm4 0h2v9h-2V9zM7 9h2v9H7V9zM6 21h12a1 1 0 0 0 1-1V8H5v12a1 1 0 0 0 1 1z"/></svg>';
     const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({
       '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
     }[char]));
@@ -593,14 +739,16 @@ def _providers_script() -> str:
           <label>Kind <select name="kind">${kindOptions}</select></label>
           <label>Name <input name="name" autocomplete="off" required></label>
           <label>Base URL <input name="base_url" placeholder="Optional" autocomplete="off"></label>
-          <label>API key <input name="api_key" type="password" autocomplete="new-password" required></label>
+          <label>API key <input name="api_key" type="password" autocomplete="new-password" ${editingProvider ? '' : 'required'}></label>
         </div>`);
       syncAddProvider();
     }
     function syncAddProvider() {
-      const ready = providerRows().length > 0 && providerRows().every((row) =>
-        (row.querySelector('[name=name]').value || '').trim() && (row.querySelector('[name=api_key]').value || '').trim()
-      );
+      const ready = providerRows().length > 0 && providerRows().every((row) => {
+        const named = (row.querySelector('[name=name]').value || '').trim();
+        const keyed = (row.querySelector('[name=api_key]').value || '').trim();
+        return named && (editingProvider || keyed);
+      });
       document.getElementById('save-providers').disabled = !ready;
     }
     async function load() {
@@ -616,17 +764,17 @@ def _providers_script() -> str:
         <tr>
           <td>${escapeHtml(item.name)}${item.is_default ? ' · default' : ''}</td>
           <td>${escapeHtml(item.kind)}</td>
-          <td>${escapeHtml(item.fingerprint || '')}</td>
+          <td>${item.fingerprint ? `Encrypted · ${escapeHtml(item.fingerprint)}` : 'Not stored'}</td>
           <td>${item.enabled ? 'enabled' : 'disabled'}${item.last_error ? ' · ' + escapeHtml(item.last_error) : ''}</td>
           <td>
-            <div class="provider-actions">
-              <span class="tip"${tip}><button type="button" data-validate="${item.id}" ${locked}>Validate</button></span>
-              <span class="tip"${tip}><button type="button" data-default="${item.id}" ${locked}>Make default</button></span>
-              <label class="switch" title="${item.enabled ? 'Disable' : 'Enable'}">
-                <input type="checkbox" data-toggle-provider="${item.id}" ${item.enabled ? 'checked' : ''}>
-                <span></span>
-              </label>
-              <span class="toggle-label">${item.enabled ? 'Disable' : 'Enable'}</span>
+            <div class="row-actions">
+              <span class="tip"${tip}><button type="button" class="text-action" data-validate="${item.id}" ${locked}>Validate</button></span>
+              <span class="tip"${tip}><button type="button" class="text-action" data-default="${item.id}" ${locked || item.is_default ? 'disabled' : ''}>Make default</button></span>
+              ${item.enabled
+                ? `<button type="button" class="text-action" data-disable="${item.id}">Disable</button>`
+                : `<button type="button" class="text-action" data-enable="${item.id}">Enable</button>`}
+              <button type="button" class="icon-action edit" data-edit="${item.id}" aria-label="Edit ${escapeHtml(item.name)}" title="Edit ${escapeHtml(item.name)}">${pencilIcon}</button>
+              <button type="button" class="icon-action" data-delete="${item.id}" aria-label="Delete ${escapeHtml(item.name)}" title="Delete ${escapeHtml(item.name)}">${trashIcon}</button>
             </div>
           </td>
         </tr>`;
@@ -651,12 +799,14 @@ def _providers_script() -> str:
               </div>
             </div>`
           : `<p class="muted">${data.providers.length ? 'Enable an LLM first.' : 'Add an LLM first.'}</p>`;
+        const source = route.llm_source === 'default' ? 'Default LLM' : (route.llm_source === 'route' ? 'Saved route' : 'LLM not set');
         return `<tr>
-          <td>${escapeHtml(route.agent_key)}</td>
+          <td>${escapeHtml(route.display_name || route.planet_name || route.agent_key)}<br><small>${escapeHtml(route.agent_key)} · ${escapeHtml(source)}</small></td>
+          <td><input data-route-name="${escapeHtml(route.agent_key)}" maxlength="40" placeholder="${escapeHtml(route.planet_name || '')}" value="${escapeHtml(route.custom_name || '')}"></td>
           <td>${picks}</td>
           <td><div class="route-model">
               <div data-route-model="${escapeHtml(route.agent_key)}"></div>
-              <span class="tip" data-tip="Change a provider or model first">
+              <span class="tip" data-tip="Change a name, provider, or model first">
                 <button type="button" data-save-route="${escapeHtml(route.agent_key)}" disabled>Save</button>
               </span>
             </div></td>
@@ -688,9 +838,25 @@ def _providers_script() -> str:
         base_url: row.querySelector('[name=base_url]').value.trim(),
         api_key: row.querySelector('[name=api_key]').value,
       }));
-      if (payloads.some((item) => !item.name || !item.api_key)) {
+      if (payloads.some((item) => !item.name || (!editingProvider && !item.api_key))) {
         error.hidden = false;
-        error.textContent = 'Enter a name and API key for each LLM.';
+        error.textContent = editingProvider ? 'Enter a name for this LLM.' : 'Enter a name and API key for each LLM.';
+        return;
+      }
+      if (editingProvider) {
+        const payload = payloads[0];
+        const response = await fetch('/api/admin/providers/' + editingProvider, {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify(payload),
+        });
+        const data = await response.json();
+        if (!response.ok) {
+          error.hidden = false;
+          error.textContent = data.error || 'Provider could not be saved.';
+          return;
+        }
+        resetProviderForm();
+        load();
         return;
       }
       for (const payload of payloads) {
@@ -706,10 +872,33 @@ def _providers_script() -> str:
           return;
         }
       }
-      document.getElementById('provider-rows').innerHTML = '';
-      addProviderRow();
+      resetProviderForm();
       load();
     });
+    function resetProviderForm() {
+      editingProvider = null;
+      document.getElementById('provider-form-title').textContent = 'Add LLM';
+      document.getElementById('save-providers').textContent = 'Add provider';
+      document.getElementById('cancel-provider-edit').hidden = true;
+      document.getElementById('provider-rows').innerHTML = '';
+      addProviderRow();
+    }
+    function startProviderEdit(item) {
+      editingProvider = item.id;
+      document.getElementById('provider-form-title').textContent = 'Edit LLM';
+      document.getElementById('save-providers').textContent = 'Save provider';
+      document.getElementById('cancel-provider-edit').hidden = false;
+      document.getElementById('provider-rows').innerHTML = '';
+      addProviderRow();
+      const row = providerRows()[0];
+      row.querySelector('[name=kind]').value = item.kind;
+      row.querySelector('[name=name]').value = item.name || '';
+      row.querySelector('[name=base_url]').value = item.base_url || '';
+      row.querySelector('[name=api_key]').value = '';
+      syncAddProvider();
+      document.getElementById('provider').scrollIntoView({behavior: 'smooth', block: 'start'});
+      row.querySelector('[name=api_key]').focus();
+    }
     function fillModelSelect(agent, current) {
       const host = document.querySelector(`[data-route-model="${agent}"]`);
       if (!host) return;
@@ -758,23 +947,26 @@ def _providers_script() -> str:
       const modelIds = [...document.querySelectorAll(`[data-route-model-pick="${agent}"]:checked`)]
         .map((item) => item.value)
         .sort();
+      const nameField = document.querySelector(`[data-route-name="${agent}"]`);
       return {
         provider_ids: providerIds,
         model_ids: modelIds,
+        display_name: nameField ? nameField.value.trim() : '',
       };
     }
     function syncRouteSave(agent) {
       const button = document.querySelector(`[data-save-route="${agent}"]`);
       if (!button) return;
-      const saved = savedRoutes[agent] || {provider_ids: [], model_ids: []};
+      const saved = savedRoutes[agent] || {provider_ids: [], model_ids: [], display_name: ''};
       const current = routeSnapshot(agent);
       const changed = saved.provider_ids.join(',') !== current.provider_ids.join(',')
-        || (saved.model_ids || []).join(',') !== current.model_ids.join(',');
+        || (saved.model_ids || []).join(',') !== current.model_ids.join(',')
+        || (saved.display_name || '') !== (current.display_name || '');
       button.disabled = !changed;
       const tip = button.closest('.tip');
       if (!tip) return;
       if (changed) tip.removeAttribute('data-tip');
-      else tip.setAttribute('data-tip', 'Change a provider or model first');
+      else tip.setAttribute('data-tip', 'Change a name, provider, or model first');
     }
     function moduleLabel(value) {
       const labels = {
@@ -857,15 +1049,52 @@ def _providers_script() -> str:
         }
         return;
       }
+      if (button.dataset.edit) {
+        const item = providerState.find((row) => String(row.id) === String(button.dataset.edit));
+        if (item) startProviderEdit(item);
+        return;
+      }
+      if (button.id === 'cancel-provider-edit') {
+        resetProviderForm();
+        return;
+      }
+      if (button.dataset.delete) {
+        const confirmed = await askPageConfirm('Delete provider', 'Delete this provider?', 'Delete');
+        if (!confirmed) return;
+        const response = await fetch(`/api/admin/providers/${button.dataset.delete}/delete`, {method: 'POST'});
+        const data = await response.json();
+        if (!response.ok) await showPageNotice('AI providers', data.error || 'Provider could not be deleted.');
+        if (String(editingProvider) === String(button.dataset.delete)) resetProviderForm();
+        load();
+        return;
+      }
+      if (button.dataset.disable || button.dataset.enable) {
+        const enable = Boolean(button.dataset.enable);
+        const confirmed = await askPageConfirm(
+          enable ? 'Enable provider' : 'Disable provider',
+          enable ? 'Enable this provider?' : 'Disable this provider?',
+          enable ? 'Enable' : 'Disable',
+        );
+        if (!confirmed) return;
+        const id = button.dataset.enable || button.dataset.disable;
+        await fetch(`/api/admin/providers/${id}/${enable ? 'enable' : 'disable'}`, {method: 'POST'});
+        load();
+        return;
+      }
       if (button.dataset.validate) {
+        if (button.disabled) return;
         const response = await fetch(`/api/admin/providers/${button.dataset.validate}/validate`, {method: 'POST'});
         const data = await response.json();
         if (!response.ok) await showPageNotice('Validation failed', data.error || 'Validation failed.');
+        else await showPageNotice('Validation', 'The provider was validated.');
         load();
+        return;
       }
       if (button.dataset.default) {
+        if (button.disabled) return;
         await fetch(`/api/admin/providers/${button.dataset.default}/default`, {method: 'POST'});
         load();
+        return;
       }
       if (button.dataset.saveRoute) {
         if (button.disabled) return;
@@ -883,10 +1112,15 @@ def _providers_script() -> str:
             models,
             model_ids: models.map((item) => item.id),
             model_id: models[0] ? models[0].id : null,
+            display_name: (document.querySelector(`[data-route-name="${agent}"]`) || {}).value || '',
           }),
         });
         load();
       }
+    });
+    document.body.addEventListener('input', (event) => {
+      const nameField = event.target.closest('[data-route-name]');
+      if (nameField) syncRouteSave(nameField.dataset.routeName);
     });
     document.body.addEventListener('change', async (event) => {
       const routePick = event.target.closest('[data-route-provider]');
@@ -913,26 +1147,6 @@ def _providers_script() -> str:
         syncRouteSave(agent);
         return;
       }
-      const toggle = event.target.closest('[data-toggle-provider]');
-      if (!toggle) return;
-      const providerId = toggle.dataset.toggleProvider;
-      if (toggle.checked) {
-        const confirmed = await askPageConfirm('Enable provider', 'Enable this provider?', 'Enable');
-        if (!confirmed) {
-          toggle.checked = false;
-          return;
-        }
-        await fetch(`/api/admin/providers/${providerId}/enable`, {method: 'POST'});
-        load();
-        return;
-      }
-      const confirmed = await askPageConfirm('Disable provider', 'Disable this provider?', 'Disable');
-      if (!confirmed) {
-        toggle.checked = true;
-        return;
-      }
-      await fetch(`/api/admin/providers/${providerId}/disable`, {method: 'POST'});
-      load();
     });
     window.addEventListener('scroll', closeRouteMenus);
     addProviderRow();

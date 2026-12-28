@@ -29,5 +29,11 @@ def test_new_session_starts_without_the_previous_chat(tmp_path, monkeypatch):
         assert "QH-1033 is running." not in texts
         assert texts == ["FORGE", "Type a command, or help."]
         assert [row["text"] for row in load_chat(tmp_path)["messages"]] == texts
+        screen.add("qualityhub specify SPEC-11", "user")
+        screen.add("Specification is ready. Run qualityhub start, or qualityhub start --auto.")
+        screen.clear_chat()
+        assert screen.messages == []
+        assert screen.left == []
+        assert load_chat(tmp_path)["messages"] == []
     finally:
         screen.stop()

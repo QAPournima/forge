@@ -1,0 +1,7 @@
+kind: ticket
+key: NOR-1046
+url: https://jira.example.com/browse/NOR-1046
+summary: Found a likely product bug on QH-1084
+description: >
+  Filed from QH-1084. SHP-19
+tags: [bug]

@@ -1,0 +1,7 @@
+kind: ticket
+key: NOR-1035
+url: https://jira.example.com/browse/NOR-1035
+summary: Found a likely product bug on QH-1059
+description: >
+  Filed from QH-1059. SPEC-11
+tags: [bug]

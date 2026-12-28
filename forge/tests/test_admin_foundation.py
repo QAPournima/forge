@@ -23,7 +23,7 @@ def test_migration_creates_default_organisation_and_workspace(tmp_path):
     versions = [row["version"] for row in store.conn.execute("SELECT version FROM schema_migrations")]
     assert org["slug"] == "default"
     assert workspace["slug"] == "default"
-    assert versions == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+    assert versions == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
     request_columns = {row["name"] for row in store.conn.execute("PRAGMA table_info(requests)")}
     assert "project_id" in request_columns
     columns = {row["name"] for row in store.conn.execute("PRAGMA table_info(requests)")}

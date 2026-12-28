@@ -24,7 +24,11 @@ _EXAMPLE = (".example", "example.com", "github.example", "jira.example.com", "ci
 
 
 def read_sources(text: str, env: dict | None = None) -> dict | None:
-    env = os.environ if env is None else env
+    if env is None:
+        env = os.environ
+        if os.environ.get("FORGE_OVERLAY_INTEGRATIONS") == "1":
+            from ondemand.integrations import overlay_runtime_env
+            env = overlay_runtime_env(env)
     tracker = env.get("QH_TRACKER", "jira").strip().lower()
     git = env.get("QH_GIT", "github").strip().lower()
     if tracker in {"jira", ""} and git in {"github", ""} and _demo(env):

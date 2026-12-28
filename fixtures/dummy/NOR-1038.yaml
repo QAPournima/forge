@@ -1,0 +1,7 @@
+kind: ticket
+key: NOR-1038
+url: https://jira.example.com/browse/NOR-1038
+summary: Found a likely product bug on QH-1068
+description: >
+  Filed from QH-1068. SHP-16
+tags: [bug]

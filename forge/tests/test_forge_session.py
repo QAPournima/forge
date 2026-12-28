@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from ondemand.app import create_app
 from ondemand.chat_router import ChatRouter
 from ondemand.forge_cli import main as forge_main
-from ondemand.forge_cli import reply_text, session_command
+from ondemand.forge_cli import _is_clear, reply_text, session_command
 from ondemand.ide_chat import IdeChat
 from ondemand.llm_session import attach_workflow, detect_session
 from ondemand.mcp import handle_rpc
@@ -137,6 +137,11 @@ def test_typed_text_keeps_the_slack_command_rules():
     assert session_command("change: use the saved address") == "change: use the saved address"
     assert session_command("no side bar yet") == "no side bar yet"
     assert session_command("start --auto") == "start --auto"
+    assert _is_clear("clear")
+    assert _is_clear("CLEAR")
+    assert _is_clear(" cls ")
+    assert not _is_clear("clear the cart")
+    assert not _is_clear("qualityhub specify SPEC-12")
     reply = reply_text(
         {
             "text": "QH-1033 is running.",

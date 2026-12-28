@@ -39,6 +39,7 @@ Reviews, the same as Slack thread replies:
 
 Slash commands in the FORGE session:
   /help  /exit  /quit  /q  /model  /status  /aidlc  /session  /clear
+  clear  cls
 
 Windows: bin\\qualityhub.cmd
 Mac: bin/qualityhub

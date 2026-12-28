@@ -1,0 +1,7 @@
+kind: ticket
+key: NOR-1045
+url: https://jira.example.com/browse/NOR-1045
+summary: Found a likely product bug on QH-1083
+description: >
+  Filed from QH-1083. HAR-220
+tags: [bug]

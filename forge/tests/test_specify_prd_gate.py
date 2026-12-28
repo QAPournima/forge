@@ -45,19 +45,16 @@ def test_a_raw_prompt_pauses_until_approve_rereads_the_page(tmp_path):
     assert int(approved["confluence_version"]) >= 2
 
 
-def test_auto_mode_waits_for_a_person_to_approve_the_prd(tmp_path):
+def test_auto_mode_approves_the_prd_and_starts_qa(tmp_path):
     slack = ChannelSlack()
     svc = Service(Store(tmp_path / "qh.sqlite"), FakeGitLab(), slack)
     svc.begin_specify(REVIEW_CHANNEL_ID, {"user": "U_ANA", "ts": "702.0"}, "Add a gift note on the cart")
     spec_id = slack.posts[-1]["blocks"][-1]["elements"][0]["value"]
     assert _start(svc, slack, spec_id, auto=True) is None
     row = svc.store.specification(int(spec_id))
-    assert row["prd_status"] == "DRAFT"
-    assert row["status"] == "WAITING_PRD_APPROVAL"
-    assert svc.specify_review("U_ANA", spec_id, "approve") is None
-    approved = svc.store.specification(int(spec_id))
-    assert approved["prd_status"] == "APPROVED"
-    assert approved["status"] == "testing"
+    assert row["prd_status"] == "APPROVED"
+    assert row["status"] == "testing"
+    assert row["auto_mode"] == "1"
 
 
 def test_a_prd_change_writes_the_next_version_of_the_same_page(tmp_path):

@@ -278,12 +278,14 @@ def test_missing_gitlab_token_is_a_failure_not_a_pass(tmp_path):
     assert "Passed" not in slack.replies[-1]["text"]
 
 
-def test_requests_from_another_channel_are_refused(tmp_path):
-    svc, gitlab, _ = service(tmp_path)
-    form_ts = svc.post_form()
+def test_requests_from_another_channel_are_accepted(tmp_path):
+    svc, gitlab, slack = service(tmp_path)
+    form_ts = svc.post_form(requester="U1", channel="C0OTHER")
     result = svc.run_from_form("U1", "C0OTHER", form_ts, selection())
-    assert REVIEW_CHANNEL_NAME in result.error
-    assert gitlab.created == []
+    assert result.error is None
+    assert result.public_id == "QH-1001"
+    assert gitlab.created
+    assert slack.posts[0]["channel"] == "C0OTHER"
 
 
 def test_slack_signature(tmp_path):
@@ -316,7 +318,7 @@ def test_slack_signature(tmp_path):
     assert slack.posts[0]["channel"] == REVIEW_CHANNEL_ID
     payload = ok.json()
     assert payload["response_type"] == "ephemeral"
-    assert REVIEW_CHANNEL_NAME in payload["text"]
+    assert payload["text"] == "Configure the Frontend Test in this Slack channel."
 
 
 def test_interaction_runs_the_selection_from_the_message_state(tmp_path):

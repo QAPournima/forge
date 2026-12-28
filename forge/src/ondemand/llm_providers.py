@@ -200,6 +200,41 @@ def _provider_model_ids(conn, provider) -> set[str]:
     return set(fallback_models(provider["kind"]))
 
 
+def effective_route(conn, organisation_id: int, agent_key: str) -> dict:
+    """Return the provider and model an agent will use, including the default LLM."""
+    try:
+        chosen = resolve_byollm(conn, organisation_id, agent_key)
+    except ProviderError:
+        return {
+            "provider_id": None,
+            "provider_name": "",
+            "model_id": "",
+            "source": "none",
+        }
+    provider = conn.execute(
+        "SELECT name FROM ai_providers WHERE id = ?",
+        (chosen["provider_id"],),
+    ).fetchone()
+    route = conn.execute(
+        """SELECT provider_id, model_id FROM model_routes
+           WHERE organisation_id = ? AND agent_key = ?""",
+        (organisation_id, agent_key),
+    ).fetchone()
+    assigned = bool(route and (route["provider_id"] or route["model_id"]))
+    if not assigned:
+        assigned = conn.execute(
+            """SELECT 1 FROM model_route_providers
+               WHERE organisation_id = ? AND agent_key = ? LIMIT 1""",
+            (organisation_id, agent_key),
+        ).fetchone() is not None
+    return {
+        "provider_id": chosen["provider_id"],
+        "provider_name": provider["name"] if provider else "",
+        "model_id": chosen["model"] or "",
+        "source": "route" if assigned else "default",
+    }
+
+
 def _route_model_for_provider(conn, provider, assigned_models) -> str | None:
     catalog = _provider_model_ids(conn, provider)
     for item in assigned_models:
@@ -211,4 +246,13 @@ def _route_model_for_provider(conn, provider, assigned_models) -> str | None:
             return model_id
     if assigned_models:
         return None
-    return provider["default_model"]
+    if provider["default_model"]:
+        return provider["default_model"]
+    stored = conn.execute(
+        "SELECT model_id FROM ai_models WHERE provider_id = ? ORDER BY id LIMIT 1",
+        (provider["id"],),
+    ).fetchone()
+    if stored and stored["model_id"]:
+        return stored["model_id"]
+    fallback = fallback_models(provider["kind"])
+    return fallback[0] if fallback else None

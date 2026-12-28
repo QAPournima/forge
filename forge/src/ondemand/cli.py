@@ -33,14 +33,17 @@ def build_service() -> Service:
         )
     store = Store(database)
     from ondemand.admin import bootstrap_admin
+    from ondemand.integrations import overlay_runtime_env
     bootstrap_admin(store)
+    os.environ["FORGE_OVERLAY_INTEGRATIONS"] = "1"
+    runtime = overlay_runtime_env(store=store)
     return Service(
         store=store,
         gitlab=GitLabClient(
             os.environ.get("GITLAB_TOKEN", ""),
             os.environ.get("GITLAB_API_BASE", "https://ci.example.com/api/v4"),
         ),
-        slack=ChatRouter(_chat_client(), IdeChat(store)),
+        slack=ChatRouter(_chat_client(runtime), IdeChat(store)),
         channel=os.environ.get("SLACK_CHANNEL", REVIEW_CHANNEL_ID),
         runner=runner,
         public_url=os.environ.get("PUBLIC_URL", ""),
@@ -48,11 +51,12 @@ def build_service() -> Service:
     )
 
 
-def _chat_client():
+def _chat_client(env: dict | None = None):
     """Slack is the default. Teams uses the same calls with an incoming webhook."""
-    if os.environ.get("QH_CHAT", "slack").strip().lower() == "teams":
-        return TeamsChat(os.environ.get("TEAMS_WEBHOOK_URL", ""))
-    return SlackClient(os.environ.get("SLACK_BOT_TOKEN", ""))
+    env = os.environ if env is None else env
+    if env.get("QH_CHAT", "slack").strip().lower() == "teams":
+        return TeamsChat(env.get("TEAMS_WEBHOOK_URL", ""))
+    return SlackClient(env.get("SLACK_BOT_TOKEN", ""))
 
 
 def reports_dir() -> str:
@@ -78,6 +82,7 @@ def main(argv: list[str] | None = None) -> None:
         from ondemand.ide_cli import main as ide_main
         raise SystemExit(ide_main(args[1:]))
     service = build_service()
+    service.pipeline.drain_on_dispatch = False
     run_secret = os.environ.get("RUN_SECRET", "")
     base = os.environ.get("PUBLIC_URL", "http://127.0.0.1:8000").rstrip("/")
     link_for = (lambda ts: f"{base}/run?ts={ts}&key={run_key_for(run_secret, ts)}") if run_secret else None
@@ -104,7 +109,20 @@ def main(argv: list[str] | None = None) -> None:
     )
     if requeued := service.store.requeue_unstarted():
         print(f"Put {requeued} job(s) that never started back in the queue")
+    recovered = service.pipeline.recover()
+    if recovered:
+        print(f"Put {recovered} interrupted stage task(s) back on the queue")
     stop = threading.Event()
+
+    def pipeline_loop() -> None:
+        interval = float(os.environ.get("FORGE_PIPELINE_SECONDS", "1"))
+        while not stop.is_set():
+            try:
+                service._fill_agent_slot()
+            except Exception:
+                logging.getLogger("ondemand").exception("pipeline dispatch failed")
+            if stop.wait(interval):
+                return
 
     def poll_loop() -> None:
         interval = int(os.environ.get("POLL_SECONDS", "20"))
@@ -128,6 +146,7 @@ def main(argv: list[str] | None = None) -> None:
 
     threading.Thread(target=poll_loop, daemon=True).start()
     threading.Thread(target=watch_loop, daemon=True).start()
+    threading.Thread(target=pipeline_loop, daemon=True).start()
     app_token = os.environ.get("SLACK_APP_TOKEN", "")
     if app_token and os.environ.get("QH_CHAT", "slack").strip().lower() != "teams":
         def on_interactive(payload: dict) -> None:
