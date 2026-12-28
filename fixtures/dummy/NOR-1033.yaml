@@ -1,0 +1,7 @@
+kind: ticket
+key: NOR-1033
+url: https://jira.example.com/browse/NOR-1033
+summary: Found a likely product bug on QH-1060
+description: >
+  Filed from QH-1060. SHP-13
+tags: [bug]

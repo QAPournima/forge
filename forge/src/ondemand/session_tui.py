@@ -88,6 +88,22 @@ class SessionScreen:
         mark_terminal_session(False)
         self.active = False
 
+    def clear_chat(self) -> None:
+        """Clear the session text the same way a normal terminal clear does."""
+        self.left = []
+        self.messages = []
+        self.scroll = 0
+        self.typed = ""
+        self.cursor = 0
+        self.menu_index = 0
+        self._chat_dirty = True
+        self._printed = 0
+        replace_chat([], orchestrator_line(self.data))
+        if self.active:
+            sys.stdout.write("\033[r\033[H\033[2J\033[3J")
+            sys.stdout.flush()
+        self.draw()
+
     def add(self, text: str, role: str = "forge", keep_input: bool = False) -> None:
         if not keep_input:
             self.typed = ""

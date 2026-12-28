@@ -242,7 +242,7 @@ def overview_payload(store, organisation_id: int, workspace_id: int | None, proj
             organisations = 1
         integrations = _count(
             store,
-            "SELECT COUNT(*) FROM integrations WHERE organisation_id = ? AND status = 'connected'",
+            "SELECT COUNT(*) FROM integrations WHERE organisation_id = ? AND status = 'connected' AND enabled = 1",
             (organisation_id,),
         )
         providers = _count(
@@ -648,8 +648,10 @@ def mount_admin(app: FastAPI, service) -> None:
 
     from ondemand.admin_people import mount_people
     from ondemand.admin_providers import mount_providers
+    from ondemand.admin_integrations import mount_integrations
     mount_people(app, store)
     mount_providers(app, store)
+    mount_integrations(app, store)
 
 
 def _login_page(configured: bool) -> str:
@@ -1160,6 +1162,7 @@ _NAV_ICONS = {
     "Users": '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3.5 19c.6-3 2.7-4.5 5.5-4.5S14 16 14.5 19"/><circle cx="17" cy="9" r="2.4"/><path d="M16 14.6c2.2.3 3.8 1.6 4.4 4.4"/></svg>',
     "Roles": '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 3.5 19 6.5v5.2c0 4.2-2.8 7.2-7 8.8-4.2-1.6-7-4.6-7-8.8V6.5L12 3.5z"/><path d="M9.2 12.1 11 14l3.8-4"/></svg>',
     "AI providers": '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M12 3.5v3.5M12 17v3.5M3.5 12H7M17 12h3.5M6.2 6.2l2.2 2.2M15.6 15.6l2.2 2.2M17.8 6.2l-2.2 2.2M8.4 15.6l-2.2 2.2"/></svg>',
+    "Integrations": '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M8 8h3v3H8zM13 13h3v3h-3z"/><path d="M11 9.5h3.5V13M9.5 11v3.5H13"/></svg>',
     "Records": '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M7 4.5h10v15H7z"/><path d="M9.5 8.5h5M9.5 12h5M9.5 15.5h3.5"/></svg>',
     "Settings": '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3.5v2.2M12 18.3v2.2M4.8 7.2l1.9 1.1M17.3 15.7l1.9 1.1M4.8 16.8l1.9-1.1M17.3 8.3l1.9-1.1"/></svg>',
 }
@@ -1177,6 +1180,7 @@ def _admin_nav(active: str, role_key: str = "") -> str:
         links.append(("/admin/roles", "Roles"))
     if can_access_ai(role_key):
         links.append(("/admin/providers", "AI providers"))
+        links.append(("/admin/integrations", "Integrations"))
     links.append(("/admin/records", "Records"))
     items = []
     for href, label in links:
@@ -1486,8 +1490,9 @@ def _shell(title: str, body: str, script: str, nav: str = "", aside: str = "") -
     .chat-text, .chat-body > div {{ color:#d1d2d3; font-size:15px; line-height:1.46; white-space:pre-wrap; }}
     .chat-text a {{ color:var(--teal); font-weight:700; }}
     .chat-actions, .chat-starters {{ display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }}
-    .chat-actions button {{ border-radius:4px; padding:6px 12px; font-weight:700; }}
-    .chat-actions button.secondary, .chat-starters button, .workspace-chat-head button {{ background:transparent; color:var(--ink); border:1px solid #565856; }}
+    .chat-actions button, .chat-actions a {{ border-radius:4px; padding:6px 12px; font-weight:700; }}
+    .chat-actions a {{ display:inline-flex; align-items:center; background:var(--teal); color:#062016; text-decoration:none; }}
+    .chat-actions button.secondary, .chat-actions a.secondary, .chat-starters button, .workspace-chat-head button {{ background:transparent; color:var(--ink); border:1px solid #565856; }}
     .chat-mode button:not(.secondary) {{ background:#007a5a; color:#fff; border-color:#007a5a; }}
     .chat-form {{
       display:grid; gap:10px; margin-top:8px; padding:12px; border:1px solid var(--line);
@@ -1519,7 +1524,7 @@ def _shell(title: str, body: str, script: str, nav: str = "", aside: str = "") -
     html.theme-light .chat-line .chat-who {{ color:#1d1c1d; }}
     html.theme-light .chat-time {{ color:#616061; }}
     html.theme-light .chat-text, html.theme-light .chat-body > div {{ color:#1d1c1d; }}
-    html.theme-light .chat-actions button.secondary, html.theme-light .chat-starters button,
+    html.theme-light .chat-actions button.secondary, html.theme-light .chat-actions a.secondary, html.theme-light .chat-starters button,
     html.theme-light .chat-starters-head button, html.theme-light .workspace-chat-head button, html.theme-light #chat-toggle {{ background:#e8eef6; color:var(--ink); }}
     .tabs {{ display:flex; gap:16px; margin:24px 0; }}
     .tabs a {{ color:var(--muted); text-decoration:none; }}
@@ -1541,7 +1546,7 @@ def _shell(title: str, body: str, script: str, nav: str = "", aside: str = "") -
     .members-toolbar h2 {{ margin:0; }}
     #provider {{ display:grid; grid-template-columns:1fr; gap:12px; max-width:none; }}
     .provider-row {{ margin:0; }}
-    .provider-actions, .workspace-actions {{ display:flex; align-items:center; gap:8px; flex-wrap:wrap; }}
+    .provider-actions, .workspace-actions, .row-actions {{ display:flex; align-items:center; gap:14px; flex-wrap:wrap; }}
     .provider-actions .toggle-label, .workspace-actions .toggle-label {{ color:var(--muted); font-size:13px; }}
     .workspace-list {{ list-style:none; padding:0; margin:0; display:grid; gap:10px; }}
     .workspace-list li {{
@@ -1560,6 +1565,7 @@ def _shell(title: str, body: str, script: str, nav: str = "", aside: str = "") -
     form {{ display:grid; gap:12px; padding:16px; max-width:420px; }}
     .filters {{ max-width:none; grid-template-columns:repeat(auto-fit, minmax(160px, 1fr)); align-items:end; }}
     label {{ display:grid; gap:6px; font-size:13px; color:var(--muted); }}
+    [hidden] {{ display:none !important; }}
     input, select, button {{ font:inherit; }}
     input, select {{ padding:10px 12px; border-radius:8px; border:1px solid var(--line); background:var(--field); color:var(--ink); }}
     input[readonly] {{ color:var(--muted); }}
@@ -1669,6 +1675,213 @@ def _shell(title: str, body: str, script: str, nav: str = "", aside: str = "") -
     .agent-name-form label {{ display:grid; gap:6px; }}
     @media (max-width: 900px) {{
       .orch-grid {{ grid-template-columns:1fr; }}
+    }}
+    .command-centre {{ display:grid; gap:18px; }}
+    .command-head {{ display:flex; align-items:flex-start; justify-content:space-between; gap:16px; }}
+    .command-head h2 {{ margin:0 0 6px; font-size:26px; }}
+    .command-head p {{ margin:0; }}
+    .command-head a {{ color:var(--teal); text-decoration:none; font-weight:600; }}
+    .agent-overview {{ display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:12px; }}
+    .agent-card {{
+      background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:14px 16px;
+      display:grid; gap:6px; text-align:left; color:inherit; cursor:pointer;
+    }}
+    .agent-card.selected, .flow-node.selected {{ border-color:#3b82f6; box-shadow:0 0 0 1px rgba(59,130,246,.35); }}
+    .agent-card.failed, .flow-node.failed {{ border-color:#7f1d1d; }}
+    .agent-card.waiting, .flow-node.waiting {{ border-color:#b45309; }}
+    .agent-card.active, .flow-node.active {{ border-color:#2563eb; }}
+    .agent-card strong {{ font-size:18px; }}
+    .agent-card small, .flow-node small, .command-panel small {{ color:var(--muted); font-size:12px; line-height:1.4; }}
+    .flow-track {{ display:grid; grid-template-columns:repeat(6, minmax(0, 1fr)); gap:10px; position:relative; }}
+    .flow-node {{
+      background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:12px;
+      display:grid; gap:6px; text-align:left; color:inherit; cursor:pointer; position:relative;
+    }}
+    .flow-node:not(:last-child)::after {{
+      content:""; position:absolute; right:-10px; top:28px; width:10px; height:2px; background:#334155;
+    }}
+    .flow-gate {{ color:#fbbf24; font-size:11px; }}
+    .command-split {{ display:grid; grid-template-columns:minmax(0, 1.2fr) minmax(260px, .8fr); gap:16px; }}
+    .command-live-split {{ grid-template-columns:minmax(0, 1.15fr) minmax(320px, .85fr); align-items:start; }}
+    .command-live-split .flow-track {{ grid-template-columns:repeat(2, minmax(0, 1fr)); }}
+    .command-live-split .flow-node:not(:last-child)::after {{ display:none; }}
+    .live-board-head {{ display:flex; align-items:center; justify-content:space-between; gap:12px; }}
+    .live-board h4 {{ margin:8px 0 0; font-size:14px; }}
+    .live-board-request {{ display:grid; gap:2px; margin:0; }}
+    .live-progress {{ display:grid; grid-template-columns:minmax(0, 1fr) auto; gap:10px; align-items:center; }}
+    .live-progress span {{ color:var(--muted); font-size:12px; }}
+    .live-board.is-running {{ border-color:#1d4ed8; box-shadow:0 0 0 1px rgba(59,130,246,.25); }}
+    .live-progress.running .meter b {{ background:#3b82f6; }}
+    .live-step {{ margin:0; color:var(--ink); font-size:13px; line-height:1.4; }}
+    .live-stages {{ list-style:none; margin:0; padding:0; display:grid; gap:8px; }}
+    .live-stages li {{ display:grid; gap:2px; padding-left:16px; position:relative; }}
+    .live-stages li::before {{
+      content:""; position:absolute; left:0; top:6px; width:8px; height:8px; border-radius:999px; background:#64748b;
+    }}
+    .live-stages li.completed::before {{ background:#22c55e; }}
+    .live-stages li.current::before {{ background:#3b82f6; }}
+    .request-board-list {{ display:grid; gap:8px; }}
+    .request-board-row {{
+      display:grid; grid-template-columns:minmax(0, 1fr) auto auto; gap:10px; align-items:center;
+      padding:8px 0; border-bottom:1px solid var(--line);
+    }}
+    .request-board-row:last-child {{ border-bottom:0; padding-bottom:0; }}
+    .request-board-row small {{ display:block; }}
+    .request-board-row a {{ color:var(--teal); text-decoration:none; font-weight:600; }}
+    .command-panel {{ background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:16px; display:flex; flex-direction:column; gap:10px; min-width:0; }}
+    .command-panel h3 {{ margin:0; font-size:18px; }}
+    .command-meta {{ display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:8px 12px; }}
+    .command-meta div {{ display:grid; gap:2px; }}
+    .command-links {{ display:flex; flex-wrap:wrap; gap:10px; }}
+    .command-links a {{ color:var(--teal); text-decoration:none; font-weight:600; }}
+    .command-events {{ list-style:none; margin:0; padding:0; display:grid; gap:8px; }}
+    .command-events li {{ display:grid; gap:2px; padding-bottom:8px; border-bottom:1px solid var(--line); }}
+    .command-events li:last-child {{ border-bottom:0; padding-bottom:0; }}
+    .output-tabs {{ display:flex; flex-wrap:wrap; gap:8px; }}
+    .output-tabs button {{ background:#1c2740; color:var(--ink); }}
+    .output-tabs button.active {{ background:var(--teal); color:#062016; }}
+    .output-body {{ white-space:pre-wrap; color:#cbd5e1; font-family:ui-monospace, SFMono-Regular, Menlo, monospace; font-size:13px; }}
+    .history-filters {{ display:flex; flex-wrap:wrap; gap:10px; align-items:end; }}
+    .history-filters label {{ display:grid; gap:4px; font-size:13px; }}
+    .history-table {{ width:100%; border-collapse:collapse; }}
+    .history-table th, .history-table td {{ text-align:left; padding:8px 6px; border-bottom:1px solid var(--line); vertical-align:top; }}
+    .command-actions {{ display:flex; flex-wrap:wrap; gap:8px; }}
+    .command-actions button, .command-actions a {{ font:inherit; }}
+    @media (max-width: 1100px) {{
+      .agent-overview, .flow-track {{ grid-template-columns:repeat(2, minmax(0, 1fr)); }}
+      .flow-node:not(:last-child)::after {{ display:none; }}
+      .command-split, .command-live-split {{ grid-template-columns:1fr; }}
+    }}
+    @media (max-width: 700px) {{
+      .agent-overview, .flow-track, .command-meta {{ grid-template-columns:1fr; }}
+    }}
+    .orch-kpis {{ display:grid; grid-template-columns:repeat(5, minmax(0, 1fr)); gap:12px; width:100%; }}
+    .orch-kpi {{
+      background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:14px 16px;
+      color:inherit; text-decoration:none; display:grid; gap:6px;
+    }}
+    .orch-kpi span {{ color:var(--muted); font-size:13px; }}
+    .orch-kpi strong {{ font-size:28px; }}
+    .orch-kpi.passed {{ border-color:#14532d; }}
+    .orch-kpi.running {{ border-color:#1d4ed8; }}
+    .orch-kpi.failed {{ border-color:#7f1d1d; }}
+    .orch-kpi.waiting {{ border-color:#b45309; }}
+    .orch-main {{ display:grid; grid-template-columns:minmax(0, 1.45fr) minmax(280px, .7fr); gap:16px; align-items:start; }}
+    .orch-queues {{ display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:8px; margin:0 0 12px; }}
+    .orch-queue {{ border:1px solid var(--line); border-radius:12px; padding:8px 10px; display:grid; gap:2px; background:#0d1522; }}
+    .orch-queue small {{ color:var(--muted); }}
+    .orch-lanes {{ display:grid; gap:12px; }}
+    .orch-lane {{
+      border:1px solid var(--line); border-radius:14px; padding:10px; display:grid; gap:8px; background:#0d1522;
+    }}
+    .orch-lane.is-running {{ border-color:#1d4ed8; }}
+    .orch-lane-head {{ display:flex; justify-content:space-between; gap:8px; align-items:start; }}
+    .orch-lane-head small, .orch-lane .muted {{ display:block; }}
+    .orch-lane a {{ color:var(--teal); text-decoration:none; font-weight:600; }}
+    .orch-flow {{ display:grid; grid-template-columns:repeat(6, minmax(0, 1fr)); gap:10px; width:100%; }}
+    .orch-node {{
+      background:#101827; border:1px solid var(--line); border-radius:16px; padding:12px 10px;
+      display:grid; gap:4px; justify-items:center; text-align:center; color:inherit; cursor:pointer;
+    }}
+    .orch-node.current, .orch-node.selected {{ border-color:#3b82f6; box-shadow:0 0 0 1px rgba(59,130,246,.35); }}
+    .orch-node.is-live {{
+      border-color:#60a5fa; animation:orch-pulse 1.2s ease-in-out infinite;
+    }}
+    .orch-node.is-next {{ border-color:#1e3a5f; }}
+    .orch-now {{ color:#93c5fd; font-weight:700; }}
+    .orch-next {{ color:#fbbf24; font-weight:700; }}
+    .orch-handover {{ margin:0; color:#93c5fd; font-size:13px; }}
+    @keyframes orch-pulse {{
+      0%, 100% {{ box-shadow:0 0 0 1px rgba(59,130,246,.35); }}
+      50% {{ box-shadow:0 0 18px rgba(96,165,250,.85); border-color:#93c5fd; }}
+    }}
+    .orch-flow.is-running .orch-rail i.current, .orch-lane.is-running .orch-rail i.current, .live-board.is-running .live-stages li.current::before {{ animation:orch-pulse 1.2s ease-in-out infinite; }}
+    @media (prefers-reduced-motion: reduce) {{
+      .orch-node.is-live, .orch-flow.is-running .orch-rail i.current, .live-board.is-running .live-stages li.current::before {{ animation:none; }}
+    }}
+    .orch-node.failed {{ border-color:#7f1d1d; }}
+    .orch-node.waiting {{ border-color:#b45309; }}
+    .orch-node.completed {{ border-color:#14532d; }}
+    .orch-state.completed, .orch-node.completed .orch-state {{ color:#86efac; }}
+    .orch-rail i.completed {{ background:#22c55e; }}
+    .orch-planet {{
+      width:36px; height:36px; border-radius:999px; display:block;
+      background:radial-gradient(circle at 30% 30%, #c4b5fd, #6d28d9);
+    }}
+    .orch-planet.planning {{ background:radial-gradient(circle at 30% 30%, #fde68a, #d97706); }}
+    .orch-planet.development {{ background:radial-gradient(circle at 30% 30%, #93c5fd, #1d4ed8); }}
+    .orch-planet.review {{ background:radial-gradient(circle at 30% 30%, #fca5a5, #b91c1c); }}
+    .orch-planet.qa {{ background:radial-gradient(circle at 30% 30%, #fdba74, #c2410c); }}
+    .orch-planet.reporting {{ background:radial-gradient(circle at 30% 30%, #fcd34d, #a16207); }}
+    .orch-state {{ font-size:12px; font-weight:700; }}
+    .orch-state.failed, .orch-node.failed .orch-state {{ color:#f87171; }}
+    .orch-state.active, .orch-node.active .orch-state {{ color:#60a5fa; }}
+    .orch-state.waiting, .orch-node.waiting .orch-state {{ color:#fbbf24; }}
+    .orch-state.idle {{ color:#86efac; }}
+    .orch-legend {{ display:flex; flex-wrap:wrap; gap:10px; font-size:12px; color:var(--muted); }}
+    .orch-legend .passed {{ color:#86efac; }}
+    .orch-legend .running {{ color:#60a5fa; }}
+    .orch-legend .waiting {{ color:#fbbf24; }}
+    .orch-legend .failed {{ color:#f87171; }}
+    .orch-rail {{
+      display:grid; grid-template-columns:repeat(6, minmax(0, 1fr)); gap:10px; align-items:center; position:relative; margin-top:8px;
+    }}
+    .orch-rail i {{
+      width:10px; height:10px; border-radius:999px; background:#334155; justify-self:center; z-index:1;
+    }}
+    .orch-rail i.current {{ background:#3b82f6; box-shadow:0 0 0 4px rgba(59,130,246,.2); }}
+    .orch-rail i.failed {{ background:#f87171; }}
+    .orch-rail i.waiting {{ background:#fbbf24; }}
+    .orch-rail i.active {{ background:#60a5fa; }}
+    .orch-rail em {{
+      grid-column:1 / -1; justify-self:center; font-style:normal; font-size:12px; color:#93c5fd;
+      background:#132033; border:1px solid #1d4ed8; border-radius:999px; padding:4px 10px;
+    }}
+    .orch-mid {{ display:grid; grid-template-columns:minmax(0, 1.2fr) minmax(260px, .8fr); gap:16px; }}
+    .orch-requests {{ display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:16px; }}
+    .orch-status {{
+      display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:10px;
+      width:100%; height:auto; min-height:max-content; border-radius:0; background:transparent;
+    }}
+    .orch-status-card {{
+      background:#101827; border:1px solid var(--line); border-radius:14px; padding:12px;
+      display:grid; gap:4px; text-align:left; color:inherit; cursor:pointer;
+    }}
+    .orch-status-card.selected {{ border-color:#3b82f6; }}
+    .orch-status-card.failed {{ border-color:#7f1d1d; }}
+    .orch-status-card.waiting {{ border-color:#b45309; }}
+    .orch-status-card.active {{ border-color:#2563eb; }}
+    .orch-approval, .orch-activity-row, .orch-attention, .orch-health {{
+      display:grid; gap:4px; padding:8px 0; border-bottom:1px solid var(--line);
+    }}
+    .orch-approval {{ grid-template-columns:minmax(0, 1fr) auto; align-items:center; }}
+    .orch-activity-row {{ grid-template-columns:12px minmax(0, 1fr); align-items:start; }}
+    .orch-health {{ grid-template-columns:minmax(0, 1fr) auto; color:inherit; text-decoration:none; }}
+    .orch-health .meter {{ grid-column:1 / -1; }}
+    .orch-approval:last-child, .orch-activity-row:last-child, .orch-attention:last-child, .orch-health:last-child {{
+      border-bottom:0; padding-bottom:0;
+    }}
+    .orch-approval small, .orch-activity-row small, .orch-attention small, .orch-health small, .orch-status-card small {{ display:block; }}
+    .orch-approval a, .orch-attention a, .live-board-head a {{ color:var(--teal); text-decoration:none; font-weight:600; }}
+    .orch-bottom {{ display:grid; grid-template-columns:minmax(0, 1.2fr) minmax(260px, .8fr); gap:16px; }}
+    .live-stages li.failed::before {{ background:#f87171; }}
+    .tag.running {{ background:#1e3a5f; color:#93c5fd; }}
+    @media (max-width: 1500px) {{
+      .orch-kpis {{ grid-template-columns:repeat(5, minmax(0, 1fr)); }}
+      .orch-status {{ grid-template-columns:repeat(3, minmax(0, 1fr)); min-height:max-content; }}
+      .orch-mid, .orch-bottom {{ grid-template-columns:1fr; }}
+    }}
+    @media (max-width: 1200px) {{
+      .orch-requests {{ grid-template-columns:1fr; }}
+    }}
+    @media (max-width: 980px) {{
+      .orch-flow {{ grid-template-columns:repeat(3, minmax(0, 1fr)); }}
+      .orch-queues {{ grid-template-columns:repeat(2, minmax(0, 1fr)); }}
+      .orch-main {{ grid-template-columns:1fr; }}
+      .orch-rail {{ display:none; }}
+    }}
+    @media (max-width: 700px) {{
+      .orch-kpis, .orch-flow, .orch-status, .orch-queues {{ grid-template-columns:1fr; }}
     }}
     .pipeline {{ margin-top:16px; }}
     .pipeline-row {{ display:grid; grid-template-columns:repeat(6, minmax(0, 1fr)); gap:12px; }}
@@ -1782,8 +1995,10 @@ def _shell(title: str, body: str, script: str, nav: str = "", aside: str = "") -
       .sidebar-head {{ justify-content:center; padding:0; }}
       .sidebar .tabs a, .sidebar-foot a, .sidebar-foot button {{ justify-content:center; padding:10px; }}
       body.with-sidebar main {{ margin:20px 12px 48px; }}
-      body.with-chat {{ flex-wrap:wrap; }}
-      .workspace-chat {{ width:100%; height:auto; max-height:70vh; position:relative; border-left:0; border-top:1px solid var(--line); }}
+      body.with-chat {{ flex-wrap:nowrap; }}
+      body.with-chat main {{ margin-right:8px; }}
+      .workspace-chat {{ width:min(320px, 42vw); }}
+      .workspace-chat.chat-collapsed {{ width:56px; }}
       .spec-side, body.chat-collapsed .spec-side {{ right:0; width:100%; }}
       .filters {{ grid-template-columns:1fr; }}
       .bar-row {{ grid-template-columns:minmax(90px, 120px) 1fr auto; }}
@@ -1792,6 +2007,17 @@ def _shell(title: str, body: str, script: str, nav: str = "", aside: str = "") -
       .table-card th, .table-card td {{ padding:8px; }}
       .activity-item {{ grid-template-columns:12px minmax(0, 1fr) auto; }}
       .activity-item time, .activity-item > a {{ grid-column:2 / -1; }}
+    }}
+    @media (max-width: 640px) {{
+      body.with-chat {{ padding-bottom:min(70vh, 560px); }}
+      body.with-chat.chat-collapsed {{ padding-bottom:56px; }}
+      .workspace-chat {{
+        position:fixed; left:72px; right:0; top:auto; bottom:0; width:auto;
+        height:min(70vh, 560px); max-height:70vh; z-index:8;
+        border-left:0; border-top:1px solid var(--line);
+      }}
+      .workspace-chat-log {{ min-height:120px; }}
+      .workspace-chat.chat-collapsed {{ width:auto; height:56px; max-height:56px; }}
     }}
     input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:focus {{
       -webkit-box-shadow:0 0 0 1000px #0b1220 inset; -webkit-text-fill-color:#e8edf5; caret-color:#e8edf5;
@@ -1809,11 +2035,14 @@ def _shell(title: str, body: str, script: str, nav: str = "", aside: str = "") -
       z-index:8; pointer-events:none;
     }}
     .row-actions {{ display:flex; gap:14px; align-items:center; }}
-    button.text-action {{ padding:0; background:none; color:var(--teal); font-weight:500; border-radius:0; }}
+    button.text-action {{ padding:0; background:none; color:var(--teal); font-weight:500; border-radius:0; font-family:inherit; }}
     button.text-action:hover {{ text-decoration:underline; }}
+    button.text-action:disabled {{ opacity:.45; cursor:not-allowed; text-decoration:none; }}
     button.text-action.remove {{ color:#f87171; }}
     button.icon-action {{ background:none; color:#f87171; padding:4px; display:inline-flex; align-items:center; }}
     button.icon-action:hover {{ color:#fca5a5; }}
+    button.icon-action.edit {{ color:var(--teal); }}
+    button.icon-action.edit:hover {{ color:var(--ink); }}
     .team-name-input {{ width:min(220px, 100%); }}
     .team-picks {{ display:flex; flex-wrap:wrap; gap:8px 14px; min-height:42px; align-items:center;
       padding:8px 12px; border-radius:8px; border:1px solid var(--line); background:#0b1220; }}
@@ -1823,6 +2052,8 @@ def _shell(title: str, body: str, script: str, nav: str = "", aside: str = "") -
     table.route-table td {{ vertical-align:middle; }}
     table.route-table .route-model {{ display:flex; align-items:center; gap:8px; }}
     table.route-table [data-route-model] {{ width:320px; min-width:320px; max-width:320px; flex:0 0 320px; }}
+    table.route-table [data-route-name] {{ width:min(180px, 100%); }}
+    table.route-table small {{ color:var(--muted); }}
     table.route-table [data-route-model] .muted {{ margin:0; }}
     table.route-table button[data-save-route] {{ flex:0 0 auto; }}
     table.route-table tr {{ position:relative; }}

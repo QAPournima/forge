@@ -29,6 +29,12 @@ class ChatRouter:
     def history(self, channel: str, oldest: str) -> list[dict]:
         return self._pick(channel).history(channel, oldest)
 
+    def member_channels(self) -> list[str]:
+        lookup = getattr(self.primary, "member_channels", None)
+        if lookup:
+            return lookup()
+        return []
+
     def thread_replies(self, channel: str, thread_ts: str, oldest: str) -> list[dict]:
         return self._pick(channel).thread_replies(channel, thread_ts, oldest)
 

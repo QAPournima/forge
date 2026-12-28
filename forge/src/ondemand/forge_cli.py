@@ -17,8 +17,7 @@ from ondemand.ide_cli import post_command
 from ondemand.llm_session import attach_workflow, banner, detect_session, project_root
 from ondemand.mcp import serve_stdio
 from ondemand.session_sidebar import render_session_screen, render_sidebar
-from ondemand.session_chat import replace_chat
-from ondemand.session_tui import SessionScreen, orchestrator_line
+from ondemand.session_tui import SessionScreen
 from ondemand.slash_commands import model_lines, resolve_slash, slash_menu
 
 
@@ -128,6 +127,9 @@ def _repl(session: dict, opening: list[str] | None = None, first_command: list[s
             if line == "session":
                 screen.add(banner(session))
                 continue
+            if _is_clear(line):
+                screen.clear_chat()
+                continue
             screen.add(line, "user")
             finished = screen.follow(lambda: _command_result(session_command(line).split(), screen.messages))
             if finished is None:
@@ -147,6 +149,8 @@ def _run_lines(lines: list[str], session: dict | None = None) -> int:
             break
         if line in {"help", "?"} or line in {"/help", "/"}:
             print(HELP)
+            continue
+        if _is_clear(line) or line.strip().lower() == "/clear":
             continue
         result = _run_with_sidebar(line.split(), session or {}, show_banner=False)
         if result:
@@ -206,14 +210,15 @@ def _run_slash(screen: SessionScreen, session: dict, line: str) -> bool:
         screen.add(banner(session))
         return False
     if command == "/clear":
-        lines = banner(session).splitlines()
-        screen.left = list(lines)
-        screen.messages = [{"role": "forge", "text": line} for line in lines if line]
-        replace_chat(lines, orchestrator_line(screen.data))
-        screen.draw()
+        screen.clear_chat()
         return False
     screen.add("Unknown slash command. Type / for the list.")
     return False
+
+
+def _is_clear(line: str) -> bool:
+    """A normal terminal clear. This stays in the session and is not a FORGE sentence."""
+    return (line or "").strip().lower() in {"clear", "cls"}
 
 
 def session_command(line: str) -> str:

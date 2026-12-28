@@ -1,0 +1,7 @@
+kind: ticket
+key: NOR-1041
+url: https://jira.example.com/browse/NOR-1041
+summary: Found a likely product bug on QH-1074
+description: >
+  Filed from QH-1074. SPEC-1123
+tags: [bug]

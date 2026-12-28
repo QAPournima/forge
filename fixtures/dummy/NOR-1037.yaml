@@ -1,0 +1,7 @@
+kind: ticket
+key: NOR-1037
+url: https://jira.example.com/browse/NOR-1037
+summary: Found a likely product bug on QH-1067
+description: >
+  Filed from QH-1067. SHP-15
+tags: [bug]

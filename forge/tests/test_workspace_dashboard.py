@@ -79,9 +79,30 @@ def test_workspace_overview_uses_stored_request_status(tmp_path):
     assert body["agents"][0]["completed"] >= 0
     assert body["agents"][0]["display_name"] == "Mercury"
     assert body["agents"][0]["planet_name"] == "Mercury"
+    assert body["agents"][0]["responsibility"] == "Requirements"
+    assert body["agents"][0]["duration"] == "Not recorded"
     assert body["agent_pipeline"]["active_count"] == 0
     assert body["agents"][2]["current_task"]["title"] == "No current task"
     assert any("Jupiter" in line for line in body["agent_pipeline"]["output"])
+    assert body["workflow"]["label"] == "Requirements → Planning → Development → Review → QA → Reporting"
+    assert [stage["label"] for stage in body["workflow"]["stages"]] == [
+        "Requirements", "Planning", "Development", "Review", "QA", "Reporting",
+    ]
+    assert body["live_execution"]["progress"] == "Not recorded"
+    assert body["live_execution"]["tool_calls"] == "Not recorded"
+    assert body["permissions"]["can_approve"] is True
+    assert body["permissions"]["can_retry"] is False
+    assert "65%" not in str(body["live_execution"])
+    board = body["request_board"]
+    assert [row["public_id"] for row in board["queued"]] == ["QH-2002"]
+    assert {row["public_id"]: row["status"] for row in board["completed"]} == {
+        "QH-2001": "failed",
+        "QH-2003": "passed",
+    }
+    assert board["live"] == []
+    assert board["current"] is None
+    assert board["queued"][0]["progress"] == "Not recorded"
+    assert "65%" not in str(board)
     failed = client.get("/api/workspace/records?kind=requests&status=failed")
     assert {row["public_id"] for row in failed.json()["rows"]} == {"QH-2001"}
     page = client.get("/workspace")
@@ -131,6 +152,421 @@ def test_project_filter_does_not_count_unlinked_work(tmp_path):
     assert workspace["project_health"][0]["progress"] is None
 
 
+def test_request_board_shows_a_running_request(tmp_path):
+    client, store = _client(tmp_path)
+    _add_request(store, "QH-2004", "running")
+    client.post("/api/admin/session", json={"email": "admin@example.com", "password": "correct-horse"})
+    overview = client.get("/api/workspace/overview").json()
+    board = overview["request_board"]
+    assert board["status"] == "running"
+    assert board["current"]["public_id"] == "QH-2004"
+    assert board["current"]["progress"] == "Not recorded"
+    assert board["current"]["percent"] is None
+    assert [stage["label"] for stage in board["current"]["stages"]] == [
+        "Request created", "Queued", "Running", "Finished",
+    ]
+    assert overview["workflow"]["current_stage"] == "qa"
+    handover = overview["workflow"]["handover"]
+    assert handover["active"] is True
+    assert handover["current"] == "qa"
+    assert handover["next"] == "reporting"
+    assert "QH-2004" in handover["line"]
+    assert "Jupiter is on QA" in handover["line"]
+    assert "Next: Saturn" in handover["line"]
+    stages = {stage["key"]: stage["status"] for stage in overview["workflow"]["stages"]}
+    assert stages["qa"] == "active"
+    assert stages["reporting"] == "pending"
+    assert stages["requirements"] == "not_applicable"
+    assert overview["request_board"]["current"]["workflow_step"] == "QA"
+    assert overview["request_board"]["current"]["workflow_agent"] == "Jupiter"
+    reporting = next(agent for agent in overview["agents"] if agent["agent_key"] == "reporting")
+    assert reporting["state"] != "active"
+
+
+def test_terminal_specification_stays_on_the_request_board(tmp_path):
+    client, store = _client(tmp_path)
+    org_id, workspace_id = _add_request(store, "QH-2005", "failed")
+    store.conn.execute(
+        """INSERT INTO specifications (
+            requester, slack_channel, thread_ts, brief, status, created_at,
+            organisation_id, workspace_id, source, auto_mode, prd_status
+        ) VALUES ('ide-user', 'IDE', '2.2', 'SPEC-11', 'WAITING_PRD_APPROVAL',
+                  '2026-12-01T00:00:00+00:00', ?, ?, 'terminal', NULL, 'DRAFT')""",
+        (org_id, workspace_id),
+    )
+    store.conn.commit()
+    client.post("/api/admin/session", json={"email": "admin@example.com", "password": "correct-horse"})
+    overview = client.get("/api/workspace/overview").json()
+    queued = overview["request_board"]["queued"]
+    assert any(
+        row["public_id"] == "SPEC-11"
+        and row["status"] == "WAITING_PRD_APPROVAL"
+        and row["source"] == "terminal"
+        for row in queued
+    )
+    assert any(row["title"] == "SPEC-11" and row["status"] == "WAITING_PRD_APPROVAL" for row in overview["approvals"])
+    agents = client.get("/workspace/agents")
+    assert "row.status" in agents.text
+    assert "source_label" in agents.text
+    assert overview["workflow"]["handover"]["active"] is False
+
+
+def test_workflow_starts_after_the_specification_is_reviewed_and_approved(tmp_path):
+    client, store = _client(tmp_path)
+    org_id, workspace_id = _add_request(store, "QH-2006", "failed")
+    store.conn.execute(
+        """INSERT INTO specifications (
+            requester, slack_channel, thread_ts, brief, status, created_at,
+            organisation_id, workspace_id, source, auto_mode, prd_status
+        ) VALUES ('ide-user', 'IDE', '3.3', 'SPEC-15', 'WAITING_PRD_APPROVAL',
+                  '2026-12-01T00:00:00+00:00', ?, ?, 'terminal', NULL, 'REVIEWED')""",
+        (org_id, workspace_id),
+    )
+    store.conn.commit()
+    client.post("/api/admin/session", json={"email": "admin@example.com", "password": "correct-horse"})
+    waiting = client.get("/api/workspace/overview").json()
+    assert any(row["public_id"] == "SPEC-15" and row["status"] == "WAITING_PRD_APPROVAL" for row in waiting["request_board"]["queued"])
+    assert not any(row["public_id"] == "SPEC-15" for row in waiting["request_board"]["live"])
+    assert waiting["workflow"]["handover"]["active"] is False
+    store.conn.execute(
+        "UPDATE specifications SET status = 'testing', prd_status = 'APPROVED' WHERE brief = 'SPEC-15'",
+    )
+    store.conn.commit()
+    started = client.get("/api/workspace/overview").json()
+    assert any(row["public_id"] == "SPEC-15" and row["status"] == "testing" for row in started["request_board"]["live"])
+    assert not any(row["public_id"] == "SPEC-15" for row in started["request_board"]["queued"])
+    assert started["workflow"]["current_stage"] == "qa"
+    assert started["workflow"]["handover"]["active"] is True
+    assert started["workflow"]["handover"]["current"] == "qa"
+    assert "SPEC-15" in started["workflow"]["handover"]["line"]
+    started_stages = {stage["key"]: stage["status"] for stage in started["workflow"]["stages"]}
+    assert started_stages["requirements"] == "completed"
+    assert started_stages["planning"] == "completed"
+    assert started_stages["development"] == "completed"
+    assert started_stages["review"] == "completed"
+    assert started_stages["qa"] == "active"
+    assert started_stages["reporting"] == "pending"
+    live_spec = next(row for row in started["request_board"]["live"] if row["public_id"] == "SPEC-15")
+    assert live_spec["workflow_step"] == "QA"
+    assert live_spec["workflow_agent"] == "Jupiter"
+
+
+def test_workflow_shows_each_live_and_queued_task_as_its_own_lane(tmp_path):
+    client, store = _client(tmp_path)
+    org_id, workspace_id = _add_request(store, "QH-2101", "running")
+    _add_request(store, "QH-2102", "running")
+    _add_request(store, "QH-2103", "queued")
+    store.conn.execute(
+        "UPDATE requests SET created_at = '2026-12-28T16:45:00+00:00', started_at = '2026-12-28T16:45:01+00:00' WHERE public_id IN ('QH-2101', 'QH-2102')"
+    )
+    store.conn.execute(
+        "UPDATE requests SET created_at = '2026-12-28T16:45:10+00:00' WHERE public_id = 'QH-2103'"
+    )
+    store.conn.execute(
+        """INSERT INTO specifications (
+            requester, slack_channel, thread_ts, brief, status, created_at,
+            organisation_id, workspace_id, source, prd_status
+        ) VALUES ('U1', 'C1', '21.03', 'SPEC-21', 'WAITING_PRD_APPROVAL',
+                  '2026-12-28T16:45:05+00:00', ?, ?, 'slack', 'DRAFT')""",
+        (org_id, workspace_id),
+    )
+    store.conn.commit()
+    client.post("/api/admin/session", json={"email": "admin@example.com", "password": "correct-horse"})
+    overview = client.get("/api/workspace/overview").json()
+    lanes = overview["workflow"]["lanes"]
+    titles = [lane["task_id"] for lane in lanes]
+    assert "QH-2101" in titles
+    assert "QH-2102" in titles
+    assert "QH-2103" in titles
+    running = [lane for lane in lanes if lane["task_id"] in {"QH-2101", "QH-2102"}]
+    assert all(lane["running"] and lane["agent"] == "Jupiter" and lane["workflow_step"] == "QA" for lane in running)
+    queued = next(lane for lane in lanes if lane["task_id"] == "QH-2103")
+    assert queued["kind"] == "queued"
+    assert queued["running"] is False
+    waiting = next(lane for lane in lanes if lane["task_id"] == "SPEC-21")
+    assert waiting["agent"] == "Mercury"
+    assert waiting["workflow_step"] == "Requirements"
+    jupiter = next(agent for agent in overview["agents"] if agent["agent_key"] == "qa")
+    mercury = next(agent for agent in overview["agents"] if agent["agent_key"] == "requirements")
+    assert "QH-2101" in jupiter["occupied_tasks"]
+    assert "QH-2102" in jupiter["occupied_tasks"]
+    assert "QH-2103" in jupiter["occupied_tasks"]
+    assert jupiter["state"] == "active"
+    assert mercury["state"] == "waiting"
+    assert "SPEC-21" in mercury["occupied_tasks"]
+    agents = client.get("/workspace/agents")
+    assert "runningLanes.length > 1" in agents.text
+    assert "Occupied by" in agents.text
+
+
+def test_agents_page_shows_independent_stage_queues(tmp_path):
+    client, store = _client(tmp_path)
+    org_id, workspace_id = _add_request(store, "QH-2400", "running")
+    store.add_stage_task("specification", 1, "REQ-001", "planning", organisation_id=org_id, workspace_id=workspace_id)
+    claimed = store.claim_stage_task("requirements", 1)
+    store.add_stage_task("specification", 2, "REQ-002", "requirements", organisation_id=org_id, workspace_id=workspace_id)
+    if claimed:
+        store.update_stage_task(claimed["id"], status="completed")
+    store.claim_stage_task("planning", 1)
+    client.post("/api/admin/session", json={"email": "admin@example.com", "password": "correct-horse"})
+    overview = client.get("/api/workspace/overview").json()
+    queues = {item["stage"]: item for item in overview["stage_queues"]}
+    assert "REQ-002" in queues["requirements"]["queued"]
+    assert "REQ-001" in queues["planning"]["running"]
+    agents = client.get("/workspace/agents")
+    assert "Queue" in agents.text
+    assert "Workers" in agents.text
+    mercury = next(agent for agent in overview["agents"] if agent["agent_key"] == "requirements")
+    venus = next(agent for agent in overview["agents"] if agent["agent_key"] == "planning")
+    assert mercury["occupied"] == 0
+    assert "REQ-001" in venus["occupied_tasks"]
+    store.update_stage_task(
+        store.stage_tasks_for("specification", 1)[0]["id"], status="waiting",
+    )
+    waiting = client.get("/api/workspace/overview").json()
+    venus = next(agent for agent in waiting["agents"] if agent["agent_key"] == "planning")
+    queues = {item["stage"]: item for item in waiting["stage_queues"]}
+    assert "REQ-001" in queues["planning"]["waiting"]
+    assert queues["planning"]["queue_depth"] == 1
+    assert venus["occupied"] == 0
+    assert venus["state"] != "active"
+    assert venus["queue_depth"] == 1
+    assert "REQ-001" in venus["queue_waiting"]
+    agents_page = client.get("/workspace/agents").text
+    assert "border-radius:0; background:transparent" in agents_page
+    assert "Workers" in agents_page and "Queue" in agents_page
+    assert "queueNames(agent.queue_running)" not in agents_page
+    assert "orch-queue" in agents_page
+
+
+def test_specification_waiting_at_development_stays_visible_during_qa(tmp_path):
+    client, store = _client(tmp_path)
+    org_id, workspace_id = _add_request(store, "QH-2500", "running")
+    store.conn.execute(
+        "UPDATE requests SET thread_ts = 'qa-live', created_at = '2026-12-28T17:45:00+00:00' WHERE public_id = 'QH-2500'"
+    )
+    store.conn.execute(
+        """INSERT INTO specifications (
+            requester, slack_channel, thread_ts, brief, status, created_at,
+            organisation_id, workspace_id, source, prd_status
+        ) VALUES ('U1', 'C1', '25.01', 'SPEC-1', 'code',
+                  '2026-12-28T16:45:00+00:00', ?, ?, 'slack', 'APPROVED')""",
+        (org_id, workspace_id),
+    )
+    store.conn.commit()
+    spec_id = store.conn.execute("SELECT id FROM specifications WHERE brief = 'SPEC-1'").fetchone()["id"]
+    store.add_stage_task("specification", spec_id, "SPEC-1", "development", organisation_id=org_id, workspace_id=workspace_id)
+    claimed = store.claim_stage_task("development", 1)
+    store.update_stage_task(claimed["id"], status="waiting")
+    store.add_stage_task("request", 1, "QH-2500", "qa", organisation_id=org_id, workspace_id=workspace_id)
+    store.claim_stage_task("qa", 1)
+    client.post("/api/admin/session", json={"email": "admin@example.com", "password": "correct-horse"})
+    overview = client.get("/api/workspace/overview").json()
+    queued = next(row for row in overview["request_board"]["queued"] if row["public_id"] == "SPEC-1")
+    assert queued["workflow_step"] == "Development"
+    assert queued["workflow_agent"] == "Earth"
+    assert queued["workflow_status"] == "waiting"
+    lane = next(item for item in overview["workflow"]["lanes"] if item["task_id"] == "SPEC-1")
+    assert lane["agent"] == "Earth"
+    assert lane["workflow_step"] == "Development"
+    assert lane["running"] is False
+    queues = {item["stage"]: item for item in overview["stage_queues"]}
+    assert "SPEC-1" in queues["development"]["waiting"]
+    assert "QH-2500" in queues["qa"]["running"]
+    live_ids = [row["public_id"] for row in overview["request_board"]["live"]]
+    assert live_ids.count("QH-2500") == 1
+
+
+def test_specification_qa_run_is_one_live_card(tmp_path):
+    client, store = _client(tmp_path)
+    org_id, workspace_id = _add_request(store, "QH-2501", "running")
+    store.conn.execute(
+        "UPDATE requests SET thread_ts = '25.02' WHERE public_id = 'QH-2501'"
+    )
+    store.conn.execute(
+        """INSERT INTO specifications (
+            requester, slack_channel, thread_ts, brief, status, created_at,
+            organisation_id, workspace_id, source, prd_status
+        ) VALUES ('U1', 'C1', '25.02', 'SPEC-74', 'testing',
+                  '2026-12-28T17:45:00+00:00', ?, ?, 'terminal', 'APPROVED')""",
+        (org_id, workspace_id),
+    )
+    store.conn.commit()
+    client.post("/api/admin/session", json={"email": "admin@example.com", "password": "correct-horse"})
+    overview = client.get("/api/workspace/overview").json()
+    live = overview["request_board"]["live"]
+    assert len(live) == 1
+    assert live[0]["public_id"] == "QH-2501"
+    assert "SPEC-74" in live[0]["title"]
+    lanes = [lane for lane in overview["workflow"]["lanes"] if "QH-2501" in (lane.get("title") or lane.get("task_id") or "")]
+    assert len(lanes) == 1
+    stages = {stage["key"]: stage["status"] for stage in lanes[0]["stages"]}
+    assert stages["requirements"] == "completed"
+    assert stages["qa"] == "active"
+
+
+def test_qa_request_does_not_mark_earlier_stages_as_pending_work(tmp_path):
+    client, store = _client(tmp_path)
+    _add_request(store, "QH-2502", "running")
+    client.post("/api/admin/session", json={"email": "admin@example.com", "password": "correct-horse"})
+    overview = client.get("/api/workspace/overview").json()
+    lane = next(item for item in overview["workflow"]["lanes"] if item["task_id"] == "QH-2502")
+    stages = {stage["key"]: stage["status"] for stage in lane["stages"]}
+    assert stages["requirements"] == "not_applicable"
+    assert stages["planning"] == "not_applicable"
+    assert stages["development"] == "not_applicable"
+    assert stages["review"] == "not_applicable"
+    assert stages["qa"] == "active"
+
+
+def test_auto_specification_shows_planning_before_qa(tmp_path):
+    client, store = _client(tmp_path)
+    org_id, workspace_id = _add_request(store, "QH-2200", "passed")
+    store.conn.execute(
+        """INSERT INTO specifications (
+            requester, slack_channel, thread_ts, brief, status, created_at,
+            organisation_id, workspace_id, source, prd_status, auto_mode
+        ) VALUES ('U1', 'C1', '22.01', 'SPEC-12', 'tickets',
+                  '2026-12-28T17:00:00+00:00', ?, ?, 'slack', 'APPROVED', '1')""",
+        (org_id, workspace_id),
+    )
+    store.conn.commit()
+    client.post("/api/admin/session", json={"email": "admin@example.com", "password": "correct-horse"})
+    overview = client.get("/api/workspace/overview").json()
+    live_ids = [row["public_id"] for row in overview["request_board"]["live"]]
+    queued_ids = [row["public_id"] for row in overview["request_board"]["queued"]]
+    assert "SPEC-12" in live_ids
+    assert "SPEC-12" not in queued_ids
+    lane = next(item for item in overview["workflow"]["lanes"] if item["task_id"] == "SPEC-12")
+    assert lane["agent"] == "Venus"
+    assert lane["workflow_step"] == "Planning"
+    venus = next(agent for agent in overview["agents"] if agent["agent_key"] == "planning")
+    assert "SPEC-12" in venus["occupied_tasks"]
+    assert venus["state"] == "active"
+
+
+def test_idle_agents_are_not_working_because_of_an_old_open_card(tmp_path):
+    client, store = _client(tmp_path)
+    org_id, workspace_id = _add_request(store, "QH-2300", "failed")
+    store.conn.execute(
+        "UPDATE requests SET finished_at = '2026-12-28T17:10:00+00:00', started_at = '2026-12-28T17:08:00+00:00' WHERE public_id = 'QH-2300'"
+    )
+    store.conn.execute(
+        """INSERT INTO specifications (
+            requester, slack_channel, thread_ts, brief, status, created_at,
+            organisation_id, workspace_id, source, prd_status
+        ) VALUES ('U1', 'C1', '23.01', 'old tickets', 'tickets',
+                  '2026-12-20T10:00:00+00:00', ?, ?, 'slack', 'APPROVED')""",
+        (org_id, workspace_id),
+    )
+    store.conn.commit()
+    client.post("/api/admin/session", json={"email": "admin@example.com", "password": "correct-horse"})
+    overview = client.get("/api/workspace/overview").json()
+    mercury = next(agent for agent in overview["agents"] if agent["agent_key"] == "requirements")
+    venus = next(agent for agent in overview["agents"] if agent["agent_key"] == "planning")
+    assert mercury["state"] != "active"
+    assert venus["state"] != "active"
+    assert mercury["occupied"] == 0
+    assert venus["occupied"] == 0
+    assert overview["workflow"]["handover"]["active"] is False
+
+
+def test_workflow_shows_the_task_that_just_finished_not_an_old_queued_card(tmp_path):
+    client, store = _client(tmp_path)
+    org_id, workspace_id = _add_request(store, "QH-2010", "failed")
+    store.conn.execute(
+        "UPDATE requests SET finished_at = '2026-12-28T16:26:36+00:00', started_at = '2026-12-28T16:24:05+00:00' WHERE public_id = 'QH-2010'"
+    )
+    store.conn.execute(
+        """INSERT INTO specifications (
+            requester, slack_channel, thread_ts, brief, status, created_at,
+            organisation_id, workspace_id, source, prd_status
+        ) VALUES ('ide-user', 'IDE', '9.9', 'SPEC-12', 'choose',
+                  '2026-12-24T16:35:25+00:00', ?, ?, 'terminal', NULL)""",
+        (org_id, workspace_id),
+    )
+    store.conn.commit()
+    client.post("/api/admin/session", json={"email": "admin@example.com", "password": "correct-horse"})
+    overview = client.get("/api/workspace/overview").json()
+    assert overview["workflow"]["task_id"] == "QH-2010"
+    assert overview["workflow"]["task_status"] == "failed"
+    stages = {stage["key"]: stage for stage in overview["workflow"]["stages"]}
+    assert stages["qa"]["status"] == "failed"
+    assert stages["requirements"]["when"] == "2026-12-28T16:26:36+00:00"
+    assert stages["development"]["when"] != "2026-12-24T16:35:25+00:00"
+    assert overview["workflow"]["task_id"] != "SPEC-12"
+
+
+def test_waiting_stage_work_is_not_labeled_as_the_finished_qa_stage(tmp_path):
+    client, store = _client(tmp_path)
+    org_id, workspace_id = _add_request(store, "QH-1092", "failed")
+    store.conn.execute(
+        "UPDATE requests SET finished_at = '2026-12-28T18:00:00+00:00', started_at = '2026-12-28T17:50:00+00:00' WHERE public_id = 'QH-1092'"
+    )
+    store.conn.execute(
+        """INSERT INTO specifications (
+            requester, slack_channel, thread_ts, brief, status, created_at,
+            organisation_id, workspace_id, source, prd_status
+        ) VALUES ('U1', 'C1', '1.1', 'SPEC-1', 'code',
+                  '2026-12-28T16:45:00+00:00', ?, ?, 'slack', 'APPROVED')""",
+        (org_id, workspace_id),
+    )
+    store.conn.commit()
+    spec_id = store.conn.execute("SELECT id FROM specifications WHERE brief = 'SPEC-1'").fetchone()["id"]
+    store.add_stage_task("specification", spec_id, "SPEC-1", "development", organisation_id=org_id, workspace_id=workspace_id)
+    claimed = store.claim_stage_task("development", 1)
+    store.update_stage_task(claimed["id"], status="waiting")
+    client.post("/api/admin/session", json={"email": "admin@example.com", "password": "correct-horse"})
+    overview = client.get("/api/workspace/overview").json()
+    assert overview["request_board"]["live"] == []
+    assert overview["workflow"]["task_id"] == "SPEC-1"
+    assert overview["workflow"]["task_status"] == "code"
+    stages = {stage["key"]: stage for stage in overview["workflow"]["stages"]}
+    assert stages["development"]["current"] is True
+    assert stages["qa"]["current"] is False
+    page = client.get("/workspace/agents").text
+    assert "Waiting:" in page
+    assert "Current stage:" in page
+
+
+def test_waiting_queue_follows_first_come_first_served(tmp_path):
+    client, store = _client(tmp_path)
+    org_id, workspace_id = _add_request(store, "QH-2600", "failed")
+    store.conn.execute(
+        """INSERT INTO developments (
+            requester, slack_channel, thread_ts, ticket, summary, status, created_at,
+            organisation_id, workspace_id, source
+        ) VALUES ('U1', 'C1', '26.01', 'NOR-1', 'NOR-1', 'offer_test',
+                  '2026-12-28T17:43:10+00:00', ?, ?, 'slack')""",
+        (org_id, workspace_id),
+    )
+    store.conn.execute(
+        """INSERT INTO specifications (
+            requester, slack_channel, thread_ts, brief, status, created_at,
+            organisation_id, workspace_id, source, prd_status
+        ) VALUES ('U1', 'C1', '26.02', 'SPEC-1', 'code',
+                  '2026-12-28T16:45:00+00:00', ?, ?, 'slack', 'APPROVED')""",
+        (org_id, workspace_id),
+    )
+    store.conn.commit()
+    dev_id = store.conn.execute("SELECT id FROM developments WHERE ticket = 'NOR-1'").fetchone()["id"]
+    spec_id = store.conn.execute("SELECT id FROM specifications WHERE brief = 'SPEC-1'").fetchone()["id"]
+    store.add_stage_task("development", dev_id, "NOR-1", "development", organisation_id=org_id, workspace_id=workspace_id)
+    first = store.claim_stage_task("development", 1)
+    store.update_stage_task(first["id"], status="waiting")
+    store.add_stage_task("specification", spec_id, "SPEC-1", "development", organisation_id=org_id, workspace_id=workspace_id)
+    second = store.claim_stage_task("development", 1)
+    store.update_stage_task(second["id"], status="waiting")
+    client.post("/api/admin/session", json={"email": "admin@example.com", "password": "correct-horse"})
+    overview = client.get("/api/workspace/overview").json()
+    queued = [row["public_id"] for row in overview["request_board"]["queued"] if row.get("open_stage")]
+    assert queued[:2] == ["NOR-1", "SPEC-1"]
+    assert overview["workflow"]["task_id"] == "NOR-1"
+    waiting = overview["stage_queues"]
+    earth = next(item for item in waiting if item["stage"] == "development")
+    assert earth["waiting"][:2] == ["NOR-1", "SPEC-1"]
+
+
 def test_workspace_pages_are_available_after_sign_in(tmp_path):
     client, _store = _client(tmp_path)
     client.post("/api/admin/session", json={"email": "admin@example.com", "password": "correct-horse"})
@@ -144,6 +580,7 @@ def test_workspace_pages_are_available_after_sign_in(tmp_path):
         "/workspace/qa",
         "/workspace/approvals",
         "/workspace/reports",
+        "/workspace/integrations",
         "/workspace/settings",
     ):
         page = client.get(path)
@@ -153,11 +590,36 @@ def test_workspace_pages_are_available_after_sign_in(tmp_path):
     assert "Project health" in projects.text
     agents = client.get("/workspace/agents")
     assert "Agent orchestration" in agents.text
-    assert "Work pipeline" in agents.text
-    assert "Agent work pipeline" in agents.text
-    assert "Requirements → Planning → Development → Review → QA → Reporting" not in agents.text
-    assert "Activity" in agents.text
-    assert "Output" in agents.text
+    assert "Agent Orchestration" in agents.text
+    assert "Track, monitor and manage your AI engineering workflow." in agents.text
+    assert "AI Agent Workflow" in agents.text
+    assert "Agent Status" in agents.text
+    assert "Pending Approvals" in agents.text
+    assert "Recent Activity" not in agents.text
+    assert "No request is running" in agents.text
+    assert "Project Health" in agents.text
+    assert "Needs Attention" in agents.text
+    assert "Live execution" in agents.text
+    assert "Current step not recorded" in agents.text
+    assert "focus.stages" in agents.text
+    assert "live-step" in agents.text
+    assert "orch-handover" in agents.text
+    assert "is-live" in agents.text
+    assert "taskRunning" in agents.text
+    assert "orch-lane" in agents.text
+    assert "Occupied by" in agents.text
+    assert "orch-flow.is-running" in agents.text
+    assert "orch-pulse" in agents.text
+    assert "In queue" in agents.text
+    assert "Completed" in agents.text
+    assert "Human approval" not in agents.text
+    assert "Agent Command Centre" not in agents.text
+    assert "Agent output" not in agents.text
+    assert "Execution history" not in agents.text
+    assert "Not recorded" in agents.text
+    assert "Retry is not available." not in agents.text
+    assert "commandFingerprint" in agents.text
+    assert "data-agent-duration" in agents.text
     quality = client.get("/workspace/qa")
     assert "Quality Center" in quality.text
     assert "Support cases" in quality.text
@@ -188,21 +650,24 @@ def test_workspace_records_paginate_fifteen_rows(tmp_path):
 def test_custom_agent_name_replaces_planet_default(tmp_path):
     client, _store = _client(tmp_path)
     client.post("/api/admin/session", json={"email": "admin@example.com", "password": "correct-horse"})
-    denied = client.put("/api/workspace/agent-names", json={"names": {"qa": "Bad@Name"}})
-    assert denied.status_code == 400
-    saved = client.put("/api/workspace/agent-names", json={"names": {"qa": "Atlas"}})
+    denied = client.put("/api/workspace/agent-names", json={"names": {"qa": "Atlas"}})
+    assert denied.status_code == 403
+    saved = client.put("/api/admin/routes/qa", json={"display_name": "Atlas"})
     assert saved.status_code == 200
-    names = {row["agent_key"]: row for row in saved.json()["names"]}
+    names = {row["agent_key"]: row for row in client.get("/api/workspace/agent-names").json()["names"]}
     assert names["qa"]["display_name"] == "Atlas"
     assert names["qa"]["planet_name"] == "Jupiter"
     overview = client.get("/api/workspace/overview").json()
     qa = next(agent for agent in overview["agents"] if agent["agent_key"] == "qa")
     assert qa["display_name"] == "Atlas"
-    reset = client.put("/api/workspace/agent-names", json={"names": {"qa": ""}})
-    assert reset.json()["names"][4]["display_name"] == "Jupiter"
+    reset = client.put("/api/admin/routes/qa", json={"display_name": ""})
+    assert reset.status_code == 200
+    names = {row["agent_key"]: row for row in client.get("/api/workspace/agent-names").json()["names"]}
+    assert names["qa"]["display_name"] == "Jupiter"
     settings = client.get("/workspace/settings")
-    assert "Agent names" in settings.text
-    assert "Save agent names" in settings.text
+    assert "Agent settings" in settings.text
+    assert "Save agent names" not in settings.text
+    assert "Admin AI providers page" in settings.text
 
 
 def test_specification_jira_id_can_be_linked(tmp_path):

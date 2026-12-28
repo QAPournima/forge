@@ -430,4 +430,48 @@ MIGRATIONS: list[tuple[int, str]] = [
         );
         """,
     ),
+    (
+        18,
+        """
+        ALTER TABLE integrations ADD COLUMN credential_id INTEGER;
+        ALTER TABLE integrations ADD COLUMN base_url TEXT;
+        ALTER TABLE integrations ADD COLUMN account TEXT;
+        ALTER TABLE integrations ADD COLUMN extra TEXT;
+        ALTER TABLE integrations ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1;
+        ALTER TABLE integrations ADD COLUMN updated_at TEXT;
+        CREATE UNIQUE INDEX IF NOT EXISTS integrations_org_kind
+            ON integrations (organisation_id, kind);
+        """,
+    ),
+    (
+        19,
+        """
+        CREATE TABLE IF NOT EXISTS stage_tasks (
+            id INTEGER PRIMARY KEY,
+            request_kind TEXT NOT NULL,
+            request_id INTEGER NOT NULL,
+            public_id TEXT NOT NULL,
+            stage TEXT NOT NULL,
+            status TEXT NOT NULL,
+            priority INTEGER NOT NULL DEFAULT 0,
+            auto_mode TEXT,
+            error TEXT,
+            created_at TEXT NOT NULL,
+            started_at TEXT,
+            finished_at TEXT,
+            organisation_id INTEGER,
+            workspace_id INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS stage_tasks_queue
+            ON stage_tasks (stage, status, priority, id);
+        CREATE INDEX IF NOT EXISTS stage_tasks_request
+            ON stage_tasks (request_kind, request_id, stage);
+        """,
+    ),
+    (
+        20,
+        """
+        ALTER TABLE stage_tasks ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0;
+        """,
+    ),
 ]

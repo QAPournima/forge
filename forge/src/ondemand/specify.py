@@ -15,6 +15,14 @@ TRIGGER = re.compile(r"^\s*/?qualityhub\s+specify\b(.*)$", re.IGNORECASE | re.DO
 USAGE = "Usage: `qualityhub specify <specification>`"
 
 
+def _marker_in(text: str, marker: str) -> bool:
+    """True when the key or title is a whole phrase, not a prefix of a longer key."""
+    marker = marker.strip().lower()
+    if not marker:
+        return False
+    return re.search(rf"(?<![a-z0-9]){re.escape(marker)}(?![a-z0-9])", text) is not None
+
+
 def lookup(text: str) -> dict | None:
     """A demo specification whose key or title appears in the message."""
     from ondemand.demo_sources import DUMMY_DIR
@@ -27,7 +35,7 @@ def lookup(text: str) -> dict | None:
         if raw.get("kind") != "specification":
             continue
         markers = [str(raw.get("key") or ""), str(raw.get("title") or "")]
-        if any(marker and marker.lower() in lowered for marker in markers):
+        if any(_marker_in(lowered, marker) for marker in markers):
             tickets = raw.get("tickets") or []
             return {
                 "key": str(raw.get("key") or ""),
@@ -177,6 +185,9 @@ ACTIONS = {"specify_yes", "specify_change", "specify_regenerate", "specify_skip"
 REVIEW_STATUSES = ("prd", "tickets", "code")
 NOTE_STATUSES = {"prd": "note_prd", "tickets": "note_tickets", "code": "note_code"}
 OPEN_STATUSES = ("prd", "WAITING_PRD_APPROVAL", "tickets", "code", "note_prd", "note_tickets", "note_code", "offer_qa", "auto")
-# A card waiting for Approve or a note is not an agent at work. The pool is
-# the runs that are in auto mode or QA. Those finish, and the next queued run starts.
-BUSY_STATUSES = ("auto", "testing")
+# A card waiting for Approve or a note is not an agent at work.
+# auto is the handoff through PRD, tickets, and code. Once the run is in QA
+# (testing), that agent is free and the next queued task can start.
+BUSY_STATUSES = ("auto",)
+# Auto mode stores these stages while that same agent is still working.
+AUTO_PIPELINE_STATUSES = ("tickets", "code", "offer_qa")

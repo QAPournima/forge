@@ -1208,6 +1208,7 @@ def _users_script() -> str:
     let pageState = null;
     let memberStatusTab = 'active';
     let teamStatusTab = 'active';
+    const pencilIcon = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 20h4l10.5-10.5-4-4L4 16v4z"/><path d="m13.5 6.5 4 4"/></svg>';
     const trashIcon = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M9 3h6l1 2h4v2H4V5h4l1-2zm1 6h2v9h-2V9zm4 0h2v9h-2V9zM7 9h2v9H7V9zM6 21h12a1 1 0 0 0 1-1V8H5v12a1 1 0 0 0 1 1z"/></svg>';
     function escapeHtml(value) {
       return String(value || '').replace(/[&<>"']/g, (ch) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
@@ -1252,7 +1253,7 @@ def _users_script() -> str:
         } else if (canManage) {
           actions = `<div class="row-actions">
               <button type="button" class="text-action" data-act="suspend" data-id="${user.id}">Suspend</button>
-              <button type="button" class="text-action remove" data-act="remove" data-id="${user.id}">Remove</button>
+              <button type="button" class="icon-action" data-act="remove" data-id="${user.id}" aria-label="Remove ${user.email}" title="Remove ${user.email}">${trashIcon}</button>
             </div>`;
         }
         return `<tr>
@@ -1314,8 +1315,8 @@ def _users_script() -> str:
               <span class="tip" data-tip="Enter an email address"><button type="button" data-add-team="${team.id}" disabled>Add</button></span></td>
           <td>
             <div class="row-actions">
-              <button type="button" class="text-action" data-edit-team="${team.id}">Edit</button>
-              ${canManageTeam ? `<button type="button" class="icon-action" data-remove-team="${team.id}" aria-label="Remove ${escapeHtml(team.name)}">${trashIcon}</button>` : ''}
+              <button type="button" class="icon-action edit" data-edit-team="${team.id}" aria-label="Edit ${escapeHtml(team.name)}" title="Edit ${escapeHtml(team.name)}">${pencilIcon}</button>
+              ${canManageTeam ? `<button type="button" class="icon-action" data-remove-team="${team.id}" aria-label="Delete ${escapeHtml(team.name)}" title="Delete ${escapeHtml(team.name)}">${trashIcon}</button>` : ''}
             </div>
           </td>
         </tr>`).join('') || `<tr><td colspan="${deletedTab ? 2 : 3}">${deletedTab ? 'No deleted teams.' : 'No teams yet.'}</td></tr>`;
@@ -1876,6 +1877,8 @@ def _workspaces_script() -> str:
     const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({
       '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
     }[char]));
+    const pencilIcon = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 20h4l10.5-10.5-4-4L4 16v4z"/><path d="m13.5 6.5 4 4"/></svg>';
+    const trashIcon = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M9 3h6l1 2h4v2H4V5h4l1-2zm1 6h2v9h-2V9zm4 0h2v9h-2V9zM7 9h2v9H7V9zM6 21h12a1 1 0 0 0 1-1V8H5v12a1 1 0 0 0 1 1z"/></svg>';
     let editing = null;
     function statusLabel(status) {
       return status === 'active' ? 'Active' : 'Disabled';
@@ -1886,22 +1889,20 @@ def _workspaces_script() -> str:
       if (editing && editing.kind === kind && editing.id === item.id) {
         return `<li>
           <input data-edit-name="${kind}-${item.id}" data-original="${escapeHtml(item.name)}" value="${escapeHtml(item.name)}">
-          <div class="workspace-actions">
-            <button type="button" data-save-${kind}="${item.id}" disabled>Save</button>
-            <button type="button" class="secondary" data-cancel-edit="1">Cancel</button>
+          <div class="row-actions">
+            <button type="button" class="text-action" data-save-${kind}="${item.id}" disabled>Save</button>
+            <button type="button" class="text-action" data-cancel-edit="1">Cancel</button>
           </div>
         </li>`;
       }
       return `<li>
         <div>${escapeHtml(item.name)}${extra} · ${statusLabel(item.status)}</div>
-        <div class="workspace-actions">
-          <button type="button" data-edit-${kind}="${item.id}">Edit</button>
-          <button type="button" data-remove-${kind}="${item.id}" ${locked ? 'disabled' : ''}>Remove</button>
-          <label class="switch" title="${enabled ? 'Disable' : 'Enable'}">
-            <input type="checkbox" data-toggle-${kind}="${item.id}" ${enabled ? 'checked' : ''} ${locked ? 'disabled' : ''}>
-            <span></span>
-          </label>
-          <span class="toggle-label">${enabled ? 'Disable' : 'Enable'}</span>
+        <div class="row-actions">
+          ${locked ? '' : (enabled
+            ? `<button type="button" class="text-action" data-disable-${kind}="${item.id}">Disable</button>`
+            : `<button type="button" class="text-action" data-enable-${kind}="${item.id}">Enable</button>`)}
+          <button type="button" class="icon-action edit" data-edit-${kind}="${item.id}" aria-label="Edit ${escapeHtml(item.name)}" title="Edit ${escapeHtml(item.name)}">${pencilIcon}</button>
+          ${locked ? '' : `<button type="button" class="icon-action" data-remove-${kind}="${item.id}" aria-label="Delete ${escapeHtml(item.name)}" title="Delete ${escapeHtml(item.name)}">${trashIcon}</button>`}
         </div>
       </li>`;
     }
@@ -1988,13 +1989,17 @@ def _workspaces_script() -> str:
       const cancel = event.target.closest('[data-cancel-edit]');
       const removeWorkspace = event.target.closest('[data-remove-workspace]');
       const removeProject = event.target.closest('[data-remove-project]');
+      const disableWorkspace = event.target.closest('[data-disable-workspace]');
+      const enableWorkspace = event.target.closest('[data-enable-workspace]');
+      const disableProject = event.target.closest('[data-disable-project]');
+      const enableProject = event.target.closest('[data-enable-project]');
       if (editWorkspace) { editing = {kind: 'workspace', id: Number(editWorkspace.dataset.editWorkspace)}; load(); return; }
       if (editProject) { editing = {kind: 'project', id: Number(editProject.dataset.editProject)}; load(); return; }
       if (saveWorkspace) { if (!saveWorkspace.disabled) await saveEdit('workspace', Number(saveWorkspace.dataset.saveWorkspace)); return; }
       if (saveProject) { if (!saveProject.disabled) await saveEdit('project', Number(saveProject.dataset.saveProject)); return; }
       if (cancel) { editing = null; load(); return; }
       if (removeWorkspace) {
-        if (!await askPageConfirm('Remove workspace', 'Remove this workspace?', 'Remove')) return;
+        if (!await askPageConfirm('Delete workspace', 'Delete this workspace?', 'Delete')) return;
         const response = await fetch(`/api/admin/workspaces/${removeWorkspace.dataset.removeWorkspace}/remove`, {method: 'POST'});
         const data = await response.json();
         if (!response.ok) await showPageNotice('Workspace', data.error || 'Workspace could not be removed.');
@@ -2002,39 +2007,40 @@ def _workspaces_script() -> str:
         return;
       }
       if (removeProject) {
-        if (!await askPageConfirm('Remove project', 'Remove this project?', 'Remove')) return;
+        if (!await askPageConfirm('Delete project', 'Delete this project?', 'Delete')) return;
         const response = await fetch(`/api/admin/projects/${removeProject.dataset.removeProject}/remove`, {method: 'POST'});
         const data = await response.json();
         if (!response.ok) await showPageNotice('Project', data.error || 'Project could not be removed.');
         load();
+        return;
       }
-    });
-    document.body.addEventListener('change', async (event) => {
-      const workspaceToggle = event.target.closest('[data-toggle-workspace]');
-      const projectToggle = event.target.closest('[data-toggle-project]');
+      const workspaceToggle = disableWorkspace || enableWorkspace;
+      const projectToggle = disableProject || enableProject;
       if (workspaceToggle) {
-        const enable = workspaceToggle.checked;
+        const enable = Boolean(enableWorkspace);
         const confirmed = await askPageConfirm(
           enable ? 'Enable workspace' : 'Disable workspace',
           enable ? 'Enable this workspace?' : 'Disable this workspace?',
           enable ? 'Enable' : 'Disable',
         );
-        if (!confirmed) { workspaceToggle.checked = !enable; return; }
-        const response = await fetch(`/api/admin/workspaces/${workspaceToggle.dataset.toggleWorkspace}/${enable ? 'enable' : 'disable'}`, {method: 'POST'});
+        if (!confirmed) return;
+        const id = enable ? enableWorkspace.dataset.enableWorkspace : disableWorkspace.dataset.disableWorkspace;
+        const response = await fetch(`/api/admin/workspaces/${id}/${enable ? 'enable' : 'disable'}`, {method: 'POST'});
         const data = await response.json();
         if (!response.ok) await showPageNotice('Workspace', data.error || 'Workspace could not be updated.');
         load();
         return;
       }
       if (projectToggle) {
-        const enable = projectToggle.checked;
+        const enable = Boolean(enableProject);
         const confirmed = await askPageConfirm(
           enable ? 'Enable project' : 'Disable project',
           enable ? 'Enable this project?' : 'Disable this project?',
           enable ? 'Enable' : 'Disable',
         );
-        if (!confirmed) { projectToggle.checked = !enable; return; }
-        const response = await fetch(`/api/admin/projects/${projectToggle.dataset.toggleProject}/${enable ? 'enable' : 'disable'}`, {method: 'POST'});
+        if (!confirmed) return;
+        const id = enable ? enableProject.dataset.enableProject : disableProject.dataset.disableProject;
+        const response = await fetch(`/api/admin/projects/${id}/${enable ? 'enable' : 'disable'}`, {method: 'POST'});
         const data = await response.json();
         if (!response.ok) await showPageNotice('Project', data.error || 'Project could not be updated.');
         load();

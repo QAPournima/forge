@@ -1,0 +1,7 @@
+kind: ticket
+key: NOR-1040
+url: https://jira.example.com/browse/NOR-1040
+summary: Found a likely product bug on QH-1075
+description: >
+  Filed from QH-1075. SPEC-115
+tags: [bug]

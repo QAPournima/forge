@@ -53,8 +53,13 @@ def test_workspace_chat_starts_specify_with_buttons(tmp_path):
     assert "Minimize</button>" not in page.text
     assert "starters-minimized" in page.text
     assert 'id="chat-text" rows="1"' in page.text
+    assert 'id="chat-send" disabled' in page.text
+    assert "send.disabled = !(box.value || '').trim()" in page.text
+    assert "element.url" in page.text
     assert 'id="chat-toggle"' in page.text
     assert 'aria-label="Close chat"' in page.text
+    assert "body.with-chat { flex-wrap:nowrap; }" in page.text
+    assert "position:fixed; left:72px; right:0; top:auto; bottom:0;" in page.text
     assert "M15 6 9 12l6 6" in page.text
     assert "const rich" in page.text
     plain = client.post("/api/workspace/chat", json={"text": "still run"})
@@ -104,7 +109,9 @@ def test_workspace_chat_starts_specify_with_buttons(tmp_path):
         "values": {"auto_mode": {"auto_mode": {"selected_options": [{"value": "on"}]}}},
     })
     assert auto_click.status_code == 200
-    assert store.specification(auto_row["id"])["auto_mode"] == "1"
+    auto_started_row = store.specification(auto_row["id"])
+    assert auto_started_row["auto_mode"] == "1"
+    assert auto_started_row["status"] == "testing"
     assert slack.posts == []
     records = client.get("/api/workspace/records?kind=specifications").json()["rows"]
     assert records[0]["source_label"] == "workspace"
@@ -172,6 +179,25 @@ def test_finished_reply_has_run_links_and_cancel_hides_the_support_prompt(tmp_pa
     assert "<http://test/r/QH-1050|Test run>" in finished
     assert "<http://test/workspace/qa|Quality Center>" in finished
     assert with_run_links(finished, "QH-1050", "http://test") == finished
+    IdeChat(store)._save(
+        channel,
+        "QH-1050 was already requested",
+        blocks=[{
+            "type": "actions",
+            "elements": [{
+                "type": "button",
+                "text": {"type": "plain_text", "text": "Report"},
+                "url": "http://test/runs/50/report/index.html",
+            }],
+        }],
+    )
+    report = client.get("/api/workspace/chat").json()["messages"][-1]
+    button = report["blocks"][0]["elements"][0]
+    assert button["text"]["text"] == "Report"
+    assert button["url"] == "http://test/runs/50/report/index.html"
+    page = client.get("/workspace").text
+    assert "href=\"${escapeChat(href)}\"" in page
+    assert "target=\"_blank\"" in page
     store.add_support_case(
         "admin@example.com", channel, "1.1", {"problem": "login"}, "needs_details", "QH-1049",
     )

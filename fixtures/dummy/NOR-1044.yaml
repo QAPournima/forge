@@ -1,0 +1,7 @@
+kind: ticket
+key: NOR-1044
+url: https://jira.example.com/browse/NOR-1044
+summary: Found a likely product bug on QH-1082
+description: >
+  Filed from QH-1082. SPEC-1
+tags: [bug]

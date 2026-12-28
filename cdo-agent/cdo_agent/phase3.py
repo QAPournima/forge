@@ -23,7 +23,7 @@ def _thread(ctx, st) -> tuple[str, str]:
 
 
 def _label(stage: str) -> str:
-    """The Aircall web app preview is the staging web app. Slack never shows the preview or Hydra link."""
+    """The preview stage is the staging web app. Slack never shows the preview link."""
     return "staging web app" if stage == "preview" else stage
 
 

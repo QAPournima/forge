@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from ondemand.bugfix import ACTIONS as BUG_ACTIONS
 from ondemand.develop import ACTIONS as DEVELOP_ACTIONS
 from ondemand.specify import ACTIONS as SPECIFY_ACTIONS
-from ondemand.catalog import REVIEW_CHANNEL_ID, REVIEW_CHANNEL_NAME, canary_suite
+from ondemand.catalog import REVIEW_CHANNEL_ID, canary_suite
 from ondemand.progress import plan_info, render_confirm, render_notice
 from ondemand.slack_api import verify_signature
 from ondemand.slack_ui import duplicate_choices, status_label
@@ -90,9 +90,10 @@ def create_app(service, signing_secret: str, run_secret: str = "", requester_id:
         selection = _canary_selection()
         if platforms:
             selection["platforms"] = platforms
+        channel = service.store.form_channel(message_ts) or REVIEW_CHANNEL_ID
         result = service.run_from_form(
-            service.store.form_requester(REVIEW_CHANNEL_ID, message_ts) or requester_id or "unknown",
-            REVIEW_CHANNEL_ID,
+            service.store.form_requester(channel, message_ts) or requester_id or "unknown",
+            channel,
             message_ts,
             selection,
             force=force,
@@ -109,14 +110,15 @@ def create_app(service, signing_secret: str, run_secret: str = "", requester_id:
             ))
         return HTMLResponse(
             f"<h1>{result.public_id} started</h1><p>Status: {result.status}. "
-            f"Follow the progress in the #{REVIEW_CHANNEL_NAME} thread. You can close this tab.</p>"
+            "Follow the progress in the Slack thread. You can close this tab.</p>"
         )
 
     def _opened_request(message_ts: str, force: bool) -> bool:
         """A form that already started, or a duplicate of a recent run, still answers on GET."""
-        if service.store.by_form(REVIEW_CHANNEL_ID, message_ts):
+        channel = service.store.form_channel(message_ts) or REVIEW_CHANNEL_ID
+        if service.store.by_form(channel, message_ts):
             return True
-        if service.store.form_closed(REVIEW_CHANNEL_ID, message_ts):
+        if service.store.form_closed(channel, message_ts):
             return True
         return not force and service._recent_same_request() is not None
 
@@ -228,7 +230,7 @@ def create_app(service, signing_secret: str, run_secret: str = "", requester_id:
     def close_post(ts: str = Form(""), key: str = Form("")):
         if not valid(ts, key):
             return HTMLResponse("This link is not valid.", status_code=403)
-        error = service.close_form(REVIEW_CHANNEL_ID, ts)
+        error = service.close_form(service.store.form_channel(ts) or REVIEW_CHANNEL_ID, ts)
         if error:
             return HTMLResponse(render_notice("Not closed", error, []), status_code=400)
         return HTMLResponse(render_notice("Form closed", "No test was run. You can close this tab.", []))
@@ -239,7 +241,8 @@ def create_app(service, signing_secret: str, run_secret: str = "", requester_id:
         if not valid(f"{ts}:{id}", key):
             return HTMLResponse("This link is not valid.", status_code=403)
         same = service.store.get_public(id)
-        error = service.follow(id, service.store.form_requester(REVIEW_CHANNEL_ID, ts) or requester_id or "unknown",
+        channel = service.store.form_channel(ts) or REVIEW_CHANNEL_ID
+        error = service.follow(id, service.store.form_requester(channel, ts) or requester_id or "unknown",
                                form_ts=ts, progress_url=links(ts, same)["progress"] if same else None)
         if error:
             return HTMLResponse(render_notice(id, error, []), status_code=400)
@@ -394,10 +397,12 @@ def create_app(service, signing_secret: str, run_secret: str = "", requester_id:
         body = await request.body()
         if not authorized(body, request):
             return Response(status_code=401)
-        background(service.post_form)
+        form = parse_qs(body.decode())
+        channel = (form.get("channel_id") or [REVIEW_CHANNEL_ID])[0]
+        background(lambda: service.post_form(channel=channel))
         return {
             "response_type": "ephemeral",
-            "text": f"Configure the Frontend Test in #{REVIEW_CHANNEL_NAME}.",
+            "text": "Configure the Frontend Test in this Slack channel.",
         }
 
     @app.post("/slack/interactions")

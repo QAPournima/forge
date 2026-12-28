@@ -178,14 +178,10 @@ def test_three_agents_run_and_the_fourth_starts_when_one_finishes(tmp_path, monk
         svc.begin_develop(REVIEW_CHANNEL_ID, {"user": "U_ANA", "ts": f"10{number}.0"}, ticket)
     assert len(svc.store.developments_awaiting()) == 3
     svc.begin_develop(REVIEW_CHANNEL_ID, {"user": "U_BEN", "ts": "104.0"}, "ATL-77")
-    assert len(svc.store.developments_awaiting()) == 3
-    assert "queued at position 1" in slack.replies[-1]["text"]
-    assert "3 agents are working" in slack.replies[-1]["text"]
-    first = svc.store.developments_awaiting()[0]
-    assert svc.develop_review("U_ANA", str(first["id"]), "skip") is None
     started = [row for row in svc.store.developments_awaiting() if row["ticket"] == "ATL-77"]
     assert started and started[0]["status"] == "plan" and started[0]["requester"] == "U_BEN"
-    assert any("An agent is free. Starting ATL-77." in reply["text"] for reply in slack.replies)
+    waiting = [task for task in svc.store.stage_tasks_for("development", started[0]["id"]) if task["stage"] == "development"]
+    assert waiting and waiting[0]["status"] == "waiting"
 
 
 def test_the_development_pool_defaults_to_two(tmp_path, monkeypatch):
@@ -195,9 +191,8 @@ def test_the_development_pool_defaults_to_two(tmp_path, monkeypatch):
     svc.begin_develop(REVIEW_CHANNEL_ID, {"user": "U_ANA", "ts": "201.0"}, "NOR-1042")
     svc.begin_develop(REVIEW_CHANNEL_ID, {"user": "U_BEN", "ts": "202.0"}, "HAR-220")
     svc.begin_develop(REVIEW_CHANNEL_ID, {"user": "U_CIO", "ts": "203.0"}, "LUM-318")
-    assert len(svc.store.developments_awaiting()) == 2
-    assert "queued at position 1" in slack.replies[-1]["text"]
-    assert "2 agents are working" in slack.replies[-1]["text"]
+    assert len(svc.store.developments_awaiting()) == 3
+    assert all(row["status"] == "plan" for row in svc.store.developments_awaiting())
 
 
 def test_agent_limit_defaults_to_two_and_never_passes_25(monkeypatch):
@@ -262,6 +257,10 @@ def test_the_extra_demo_specifications_resolve():
         assert found["pull_request"].startswith("https://github.com/example/shop/pull/")
         assert found["prd"]
     assert lookup("SPEC-18")["key"] == "SPEC-18"
+    assert lookup("SPEC-1908") is None
+    assert lookup("SPEC-18987") is None
+    assert lookup("SPEC-1") is None
+    assert lookup("qualityhub specify SPEC-1908") is None
 
 
 def test_specify_reads_the_dummy_specification(tmp_path):
@@ -303,8 +302,8 @@ def test_a_prd_waiting_for_approval_does_not_block_the_next_specification(tmp_pa
     assert not any("queued at position" in reply["text"] for reply in slack.replies)
 
 
-def test_auto_specifications_keep_their_agent_until_qa_finishes(tmp_path, monkeypatch):
-    monkeypatch.setenv("FORGE_AGENT_LIMIT", "3")
+def test_auto_specifications_hand_qa_off_and_start_the_next_task(tmp_path, monkeypatch):
+    monkeypatch.setenv("FORGE_AGENT_LIMIT", "1")
     slack = ChannelSlack()
     svc = Service(Store(tmp_path / "qh.sqlite"), FakeGitLab(), slack)
     ids = []
@@ -314,17 +313,23 @@ def test_auto_specifications_keep_their_agent_until_qa_finishes(tmp_path, monkey
         assert _start_spec(svc, slack, spec_id, slack.posts[-1]["ts"], auto=True) is None
         ids.append(spec_id)
     assert [svc.store.specification(int(spec_id))["status"] for spec_id in ids] == [
-        "WAITING_PRD_APPROVAL", "WAITING_PRD_APPROVAL", "WAITING_PRD_APPROVAL", "WAITING_PRD_APPROVAL",
+        "testing", "testing", "testing", "testing",
     ]
-    for spec_id in ids[:3]:
-        assert svc.specify_review("U_ANA", spec_id, "approve") is None
-    assert [svc.store.specification(int(spec_id))["status"] for spec_id in ids] == [
-        "testing", "testing", "testing", "WAITING_PRD_APPROVAL",
-    ]
-    svc.store.update_specification(int(ids[0]), status="finished")
+    assert any("is with QA. The next queued task can start." in reply["text"] for reply in slack.replies)
+
+
+def test_a_task_in_qa_does_not_block_the_next_queued_task(tmp_path, monkeypatch):
+    monkeypatch.setenv("FORGE_AGENT_LIMIT", "1")
+    slack = ChannelSlack()
+    svc = Service(Store(tmp_path / "qh.sqlite"), FakeGitLab(), slack)
+    held = svc.store.add_specification("U_ANA", REVIEW_CHANNEL_ID, "t-live", "SPEC-14", status="testing")
+    svc.store.update_specification(held["id"], auto_mode="1")
+    waiting = svc.store.add_specification("U_ANA", REVIEW_CHANNEL_ID, "t-next", "SPEC-16", status="queued")
+    svc.store.update_specification(waiting["id"], auto_mode="1")
     svc._fill_agent_slot()
-    assert svc.specify_review("U_ANA", ids[3], "approve") is None
-    assert svc.store.specification(int(ids[3]))["status"] == "testing"
+    assert svc.store.specification(held["id"])["status"] == "testing"
+    assert svc.store.specification(waiting["id"])["status"] == "testing"
+    assert any("An agent is free. Starting SPEC-16." in reply["text"] for reply in slack.replies)
 
 
 def test_an_auto_spec_with_no_qa_run_frees_the_agent(tmp_path, monkeypatch):
@@ -337,10 +342,8 @@ def test_an_auto_spec_with_no_qa_run_frees_the_agent(tmp_path, monkeypatch):
     svc.store.update_specification(waiting["id"], auto_mode="1")
     svc._release_idle_spec_agents()
     assert svc.store.specification(held["id"])["status"] == "finished"
-    assert svc.store.specification(waiting["id"])["status"] == "WAITING_PRD_APPROVAL"
-    assert any("An agent is free. Starting SPEC-16." in reply["text"] for reply in slack.replies)
-    assert svc.specify_review("U_ANA", str(waiting["id"]), "approve") is None
     assert svc.store.specification(waiting["id"])["status"] == "testing"
+    assert any("An agent is free. Starting SPEC-16." in reply["text"] for reply in slack.replies)
 
 
 def test_a_testing_spec_with_a_live_run_keeps_its_agent(tmp_path):
@@ -361,27 +364,28 @@ def test_a_failed_auto_start_lets_the_queued_spec_start(tmp_path, monkeypatch):
     svc = Service(Store(tmp_path / "qh.sqlite"), FakeGitLab(), slack)
     calls = {"n": 0}
 
-    def fail_once(*_args, **_kwargs):
+    def fail_until_stopped(*_args, **_kwargs):
         calls["n"] += 1
         if calls["n"] == 1:
             waiting = svc.store.add_specification(
                 "U_ANA", REVIEW_CHANNEL_ID, "t-next", "SPEC-16", status="queued",
             )
             svc.store.update_specification(waiting["id"], auto_mode="1")
+        if calls["n"] <= 3:
             return "QA did not start."
         return None
 
-    svc._queue_validation = fail_once
+    svc._queue_validation = fail_until_stopped
     svc.begin_specify(REVIEW_CHANNEL_ID, {"user": "U_ANA", "ts": "501.0"}, "SPEC-13")
     first = slack.posts[-1]["blocks"][-1]["elements"][0]["value"]
     assert _start_spec(svc, slack, first, auto=True) is None
-    assert svc.store.specification(int(first))["status"] == "WAITING_PRD_APPROVAL"
-    assert svc.specify_review("U_ANA", first, "approve") == "QA did not start."
     assert svc.store.specification(int(first))["status"] == "stopped"
+    qa = [task for task in svc.store.stage_tasks_for("specification", int(first)) if task["stage"] == "qa"]
+    assert qa and qa[0]["status"] == "failed"
     started = [row for row in (
         svc.store.specification_by_thread("t-next"),
     ) if row]
-    assert started and started[0]["status"] == "WAITING_PRD_APPROVAL"
+    assert started and started[0]["status"] == "testing"
     assert any("this agent is free" in reply["text"] for reply in slack.replies)
 
 
@@ -401,18 +405,51 @@ def test_auto_mode_runs_a_specification_without_approval(tmp_path):
     svc.begin_specify(REVIEW_CHANNEL_ID, {"user": "U_ANA", "ts": "401.0"}, "SPEC-12")
     spec_id = slack.posts[-1]["blocks"][-1]["elements"][0]["value"]
     assert _start_spec(svc, slack, spec_id, auto=True) is None
-    waiting = svc.store.specification(int(spec_id))
-    assert waiting["status"] == "WAITING_PRD_APPROVAL"
-    assert waiting["prd_status"] == "DRAFT"
+    started = svc.store.specification(int(spec_id))
+    assert started["status"] == "testing"
+    assert started["prd_status"] == "APPROVED"
     text = " ".join(item["text"] for item in slack.replies)
     assert "Auto mode is on" in text
-    assert "waits for a person to approve" in text
-    assert svc.specify_review("U_ANA", spec_id, "approve") is None
-    text = " ".join(item["text"] for item in slack.replies)
+    assert "without waiting for approval" in text
     assert "NOR-1042" in text
     assert "pull/42" in text
     assert any("QA validation started" in post["text"] for post in slack.posts)
+
+
+def test_auto_mode_records_each_agent_stage_before_qa(tmp_path):
+    slack = ChannelSlack()
+    svc = Service(Store(tmp_path / "qh.sqlite"), FakeGitLab(), slack)
+    svc.begin_specify(REVIEW_CHANNEL_ID, {"user": "U_ANA", "ts": "402.0"}, "SPEC-12")
+    spec_id = slack.posts[-1]["blocks"][-1]["elements"][0]["value"]
+    seen = []
+    original = slack.reply
+
+    def record_stage(channel, thread_ts, text, *args, **kwargs):
+        seen.append(svc.store.specification(int(spec_id))["status"])
+        return original(channel, thread_ts, text, *args, **kwargs)
+
+    slack.reply = record_stage
+    assert _start_spec(svc, slack, spec_id, auto=True) is None
+    assert "auto" in seen
+    assert "tickets" in seen
+    assert "code" in seen
+    stages = {task["stage"]: task["status"] for task in svc.store.stage_tasks_for("specification", int(spec_id))}
+    assert stages["requirements"] == "completed"
+    assert stages["planning"] == "completed"
+    assert stages["development"] == "completed"
+    assert stages["review"] == "completed"
+    assert stages["qa"] == "running"
     assert svc.store.specification(int(spec_id))["status"] == "testing"
+    assert svc.store.agents_busy(("auto",), ()) == 0
+
+
+def test_auto_pipeline_still_holds_the_agent_until_qa(tmp_path):
+    store = Store(tmp_path / "qh.sqlite")
+    row = store.add_specification("U_ANA", REVIEW_CHANNEL_ID, "t-hold", "SPEC-12", status="tickets")
+    store.update_specification(row["id"], auto_mode="1", prd_status="APPROVED")
+    assert store.agents_busy(("auto",), ()) == 1
+    store.update_specification(row["id"], status="testing")
+    assert store.agents_busy(("auto",), ()) == 0
 
 
 def test_a_failed_auto_run_fixes_once_then_stops(tmp_path, monkeypatch):

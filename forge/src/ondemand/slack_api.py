@@ -68,6 +68,22 @@ class SlackClient:
         query = urlencode({"channel": channel, "oldest": oldest, "limit": 50})
         return list(reversed(self._api(f"conversations.history?{query}", None, method_http="GET")["messages"]))
 
+    def member_channels(self) -> list[str]:
+        """Channels this bot is in. Dummy tokens never call Slack."""
+        if _dummy_slack_token(self.token):
+            return []
+        found = []
+        cursor = ""
+        while True:
+            query = {"types": "public_channel,private_channel", "exclude_archived": "true", "limit": 200}
+            if cursor:
+                query["cursor"] = cursor
+            data = self._api(f"users.conversations?{urlencode(query)}", None, method_http="GET")
+            found.extend(item["id"] for item in data.get("channels") or [] if item.get("id"))
+            cursor = str(((data.get("response_metadata") or {}).get("next_cursor") or "")).strip()
+            if not cursor:
+                return found
+
     def add_reaction(self, channel: str, ts: str, name: str) -> None:
         self._api("reactions.add", {"channel": channel, "timestamp": ts, "name": name})
 
